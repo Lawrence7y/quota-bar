@@ -16,6 +16,10 @@
 
 面板底部可直接调整字号、刷新间隔及打开供应商菜单；顶部「刷新」立即请求更新。更新时间取自各账号的抓取记录，不随重绘改变；重置倒计时接在更新时间后面，与额度数值同行显示，节省竖向空间。长清单可用鼠标滚轮浏览，标题和控制区保持可见，面板不会遮挡打开它的额度条。点击面板内容不会关闭，点击外部或按 Esc 关闭。
 
+## 安装
+
+安装包不再提交到源码树，请从 [Releases](https://github.com/Lawrence7y/quota-bar/releases/latest) 下载 `QuotaBar-Setup-*.exe`（Inno Setup 打包）；也可自行 `cargo build --release`。
+
 ## 特性
 
 - **任务栏原生嵌入**：`WS_CHILD + SetParent(Shell_TrayWnd)`，不是悬浮窗、不是托盘图标；按托盘图标簇位置自适应宽度，**左右可停靠、永不遮挡托盘图标**；Explorer 崩溃 1 秒内自愈。

@@ -1,1 +1,4 @@
 /target
+
+# 安装包走 GitHub Releases，不进源码树
+installer/*.exe
