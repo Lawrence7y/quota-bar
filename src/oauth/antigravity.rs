@@ -9,6 +9,7 @@
 //! - `client_secret` 在 dsh 源码里以 base64 串书写、**解码后使用**
 //!   （`Buffer.from(..., 'base64').toString('utf-8')`），这里直接存解码值。
 
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -47,25 +48,28 @@ fn session_of(value: &Value) -> GoogleSession {
     })
 }
 
-// ---- dsh antigravity.ts :45-70 的 OAuth 常量 ----
-//
-// 凭据不再硬编码：构建时通过环境变量注入，避免把第三方 OAuth 客户端密钥
-// 带进源码仓库。缺失时回退为空串，相关登录流程会明确报错而不是静默使用占位值。
-//
-//   $env:ANTIGRAVITY_CLIENT_ID = "<google oauth client id>"
-//   $env:ANTIGRAVITY_CLIENT_SECRET = "<google oauth client secret>"
-//
-// 上游常量（dsh 源码 antigravity.ts）：
-//   client_id     1071006060591-...（见项目部署文档）
-//   client_secret dsh 以 base64 串书写、解码后使用
-const CLIENT_ID: &str = match option_env!("ANTIGRAVITY_CLIENT_ID") {
-    Some(v) => v,
-    None => "",
-};
-const CLIENT_SECRET: &str = match option_env!("ANTIGRAVITY_CLIENT_SECRET") {
-    Some(v) => v,
-    None => "",
-};
+// ---- Google OAuth 凭据：运行时从环境变量读取，不入库 ----
+// 历史说明：0.1.x 曾把从 dsh 项目派生的 OAuth 客户端凭据硬编码在此处，
+// 因涉及第三方凭据泄露风险已外置为环境变量。
+// 使用 Antigravity 登录前需设置：
+//   QUOTABAR_GOOGLE_CLIENT_ID / QUOTABAR_GOOGLE_CLIENT_SECRET
+fn client_id() -> &'static str {
+    static V: OnceLock<String> = OnceLock::new();
+    V.get_or_init(|| std::env::var("QUOTABAR_GOOGLE_CLIENT_ID").unwrap_or_default())
+}
+
+fn client_secret() -> &'static str {
+    static V: OnceLock<String> = OnceLock::new();
+    V.get_or_init(|| std::env::var("QUOTABAR_GOOGLE_CLIENT_SECRET").unwrap_or_default())
+}
+
+/// 凭据未配置时的统一提示（登录与 token 刷新路径共用）。
+fn missing_credentials() -> String {
+    "未配置 Antigravity 的 Google OAuth 凭据：请设置环境变量 \
+     QUOTABAR_GOOGLE_CLIENT_ID / QUOTABAR_GOOGLE_CLIENT_SECRET 后重试"
+        .to_string()
+}
+
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const USERINFO_URL: &str = "https://www.googleapis.com/oauth2/v1/userinfo?alt=json";
@@ -133,7 +137,7 @@ pub(crate) fn urlencode(s: &str) -> String {
 pub(crate) fn build_authorize_url(redirect_uri: &str, state: &str, challenge: &str) -> String {
     format!(
         "{AUTH_URL}?client_id={}&response_type=code&redirect_uri={}&scope={}&code_challenge={}&code_challenge_method=S256&state={}&access_type=offline&prompt=consent",
-        urlencode(CLIENT_ID),
+        urlencode(client_id()),
         urlencode(redirect_uri),
         urlencode(SCOPES),
         urlencode(challenge),
@@ -405,9 +409,12 @@ fn refresh_session(
     session: &GoogleSession,
     now: u64,
 ) -> RefreshResult {
+    if client_id().is_empty() || client_secret().is_empty() {
+        return RefreshResult::Failed(missing_credentials());
+    }
     let form = [
-        ("client_id", CLIENT_ID),
-        ("client_secret", CLIENT_SECRET),
+        ("client_id", client_id()),
+        ("client_secret", client_secret()),
         ("refresh_token", refresh_token),
         ("grant_type", "refresh_token"),
     ];
@@ -464,17 +471,14 @@ fn extract_project_id(v: &Value) -> Option<String> {
         "project",
     ] {
         if let Some(direct) = obj.get(key).filter(|x| !x.is_null()) {
-            if let Some(s) = direct.as_str() {
-                if !s.is_empty() {
+            if let Some(s) = direct.as_str()
+                && !s.is_empty() {
                     return Some(s.to_string());
                 }
-            }
             if let Some(nested) = direct.as_object().and_then(|d| d.get("id")).and_then(Value::as_str)
-            {
-                if !nested.is_empty() {
+                && !nested.is_empty() {
                     return Some(nested.to_string());
                 }
-            }
         }
     }
     for key in ["projects", "projectIds", "cloudaicompanionProjects"] {
@@ -483,11 +487,10 @@ fn extract_project_id(v: &Value) -> Option<String> {
                 if let Some(found) = extract_project_id(item) {
                     return Some(found);
                 }
-                if let Some(s) = item.as_str() {
-                    if !s.is_empty() {
+                if let Some(s) = item.as_str()
+                    && !s.is_empty() {
                         return Some(s.to_string());
                     }
-                }
             }
         }
     }
@@ -558,9 +561,12 @@ pub(crate) fn open_browser(url: &str) -> Result<(), String> {
 /// 授权码 → 会话（dsh `exchangeAntigravityCode` :407-455）：
 /// token 交换 + userinfo 邮箱 + 项目发现；`expires_at_ms` 含 5 分钟预刷新。
 fn exchange_code(code: &str, verifier: &str, redirect_uri: &str) -> Result<GoogleSession, String> {
+    if client_id().is_empty() || client_secret().is_empty() {
+        return Err(missing_credentials());
+    }
     let form = [
-        ("client_id", CLIENT_ID),
-        ("client_secret", CLIENT_SECRET),
+        ("client_id", client_id()),
+        ("client_secret", client_secret()),
         ("code", code),
         ("grant_type", "authorization_code"),
         ("redirect_uri", redirect_uri),
@@ -730,7 +736,7 @@ mod tests {
             "challenge-abc",
         );
         assert!(url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"), "{url}");
-        assert!(url.contains(&format!("client_id={}", urlencode(CLIENT_ID))));
+        assert!(url.contains(&format!("client_id={}", urlencode(client_id()))));
         assert!(url.contains("response_type=code"));
         assert!(url
             .contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A51121%2Foauth-callback"));
@@ -745,11 +751,9 @@ mod tests {
         assert_eq!(SCOPES.split(' ').count(), 6);
         // Antigravity 不带 nonce（dsh buildAuthorizeUrl 无此参数）
         assert!(!url.contains("nonce="));
-        // client_secret 是解码后的 Google 形态（GOCSPX- 前缀）
-        // 凭据由构建期环境变量注入；未注入时跳过凭据相关断言。
-        if !CLIENT_SECRET.is_empty() {
-            assert!(CLIENT_SECRET.starts_with("GOCSPX-"));
-        }
+        // 凭据来自环境变量：未配置时为空，配置后应为 Google 形态（不校验具体值）
+        let secret = client_secret();
+        assert!(secret.is_empty() || secret.starts_with("GOCSPX-"), "client_secret 形态异常");
     }
 
     #[test]

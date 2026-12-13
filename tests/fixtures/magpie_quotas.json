@@ -1,0 +1,132 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "provider": "codex",
+      "name": "ChatGPT",
+      "kind": "subscription",
+      "plan": "plus",
+      "user": "bolt@example.com",
+      "windows": [
+        {
+          "name": "5 hours",
+          "used": 90,
+          "remaining": 10,
+          "resetsAt": "2026-12-04T23:35:01+08:00",
+          "holds": {
+            "tokens": 309729,
+            "cost": 8.64,
+            "priced": true,
+            "used": 90,
+            "since": "2026-12-04T18:35:01+08:00"
+          }
+        },
+        {
+          "name": "7 days",
+          "used": 33,
+          "remaining": 67,
+          "resetsAt": "2026-12-10T15:41:44+08:00"
+        }
+      ],
+      "readAt": "2026-12-04T21:14:14.1842265+08:00",
+      "resets": {
+        "count": 2,
+        "until": "2026-12-12T21:22:21.846321Z",
+        "each": [
+          { "until": "2026-12-12T21:22:21.846321Z", "id": "RateLimitResetCredit_5f5810d6" },
+          { "until": "2026-12-26T04:49:03.924654Z", "id": "RateLimitResetCredit_529426b3" }
+        ]
+      },
+      "lastServedAt": "2026-12-04T12:14:11.0781749Z"
+    },
+    {
+      "provider": "qoder-cn",
+      "name": "Qoder CN",
+      "kind": "subscription",
+      "plan": "personal_professional",
+      "user": "019eac99-ea4d-76c1-907a-8fedbb83e41f",
+      "windows": [
+        {
+          "name": "Total credits",
+          "used": 38.16,
+          "remaining": 61.84,
+          "resetsAt": "2026-12-18T16:00:00Z",
+          "display": "1908 / 5000 credits",
+          "amount": 1908,
+          "limit": 5000,
+          "unit": "credits",
+          "holdsWhy": "clock"
+        },
+        {
+          "name": "Credits",
+          "used": 25.4,
+          "remaining": 74.6,
+          "resetsAt": "2026-12-18T16:00:00Z",
+          "display": "508 / 2000 credits",
+          "amount": 508,
+          "limit": 2000,
+          "unit": "credits",
+          "aside": true
+        },
+        {
+          "name": "Add-on credits",
+          "used": 46.666666666666664,
+          "remaining": 53.333333333333336,
+          "display": "1400 / 3000 credits",
+          "amount": 1400,
+          "limit": 3000,
+          "unit": "credits",
+          "aside": true
+        },
+        {
+          "name": "act-20261201-362",
+          "used": 0.6,
+          "remaining": 99.4,
+          "display": "6 / 1000 credits",
+          "amount": 6,
+          "limit": 1000,
+          "unit": "credits",
+          "holdsWhy": "low"
+        }
+      ],
+      "readAt": "2026-12-04T21:14:11.7209974+08:00",
+      "until": "2026-12-18T16:00:00Z",
+      "last": true,
+      "alias": "166****5277"
+    },
+    {
+      "provider": "minimax-code",
+      "name": "MiniMax Code",
+      "kind": "subscription",
+      "plan": "Free",
+      "user": "494539258547752969",
+      "windows": [
+        {
+          "name": "Credits",
+          "used": 0,
+          "remaining": 100,
+          "display": "0 / 800",
+          "limit": 800,
+          "unit": "credits",
+          "runsOutAt": "2027-01-01T16:00:00Z",
+          "runsOut": 400
+        }
+      ],
+      "balance": "800 credits",
+      "readAt": "2026-12-04T21:14:11.5557127+08:00"
+    },
+    {
+      "provider": "muze",
+      "name": "muze",
+      "kind": "balance",
+      "windows": [],
+      "error": "this key has no quota of its own (unlimited), so the relay tells it no balance"
+    },
+    {
+      "provider": "mystery",
+      "name": "Mystery Relay",
+      "kind": "subscription",
+      "windows": []
+    }
+  ]
+}

@@ -52,19 +52,16 @@ pub fn norm_opencode(
     // resetsAt → reset_in_sec（任务允许的推导；上游直接给了倒计时则不覆盖）。
     let now = now_ms();
     for w in [&mut rolling, &mut weekly, &mut monthly] {
-        if let Some(win) = w {
-            if win.reset_in_sec.is_none() {
-                if let Some(ra) = win.resets_at {
+        if let Some(win) = w
+            && win.reset_in_sec.is_none()
+                && let Some(ra) = win.resets_at {
                     win.reset_in_sec = Some(secs_until(ra, now));
                 }
-            }
-        }
         // 上游偶发越界的 percent 钳到 0–100（存储原值，显示层用 pct() 也钳）。
-        if let Some(win) = w.as_mut() {
-            if let Some(p) = win.percent {
+        if let Some(win) = w.as_mut()
+            && let Some(p) = win.percent {
                 win.percent = Some(clamp_pct(p));
             }
-        }
     }
 
     let balance = sniff_usd_balance(payload);

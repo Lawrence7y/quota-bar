@@ -33,11 +33,19 @@ pub enum ProviderId {
     /// 阶跃星辰 StepFun（platform.stepfun.com）。
     #[serde(rename = "stepfun")]
     StepFun,
+    /// 自建 WorkBuddy 网关（workbuddy2api）：聚合上游多账号的积分池。
+    /// 额度形态 = 金额-only（积分），另附今日消耗与每兆积分两项派生指标。
+    #[serde(rename = "workbuddy")]
+    WorkBuddy,
+    /// 本机 **magpie 网关**（默认 `127.0.0.1:3425`）：它账号池里每个上游账号
+    /// 各接一行（`/v1/magpie/quotas`）。无需凭据 —— 接口只听回环。
+    #[serde(rename = "magpie")]
+    Magpie,
 }
 
 impl ProviderId {
     /// 展示/配置顺序：核心三家在前。
-    pub const ALL: [ProviderId; 14] = [
+    pub const ALL: [ProviderId; 16] = [
         ProviderId::Mimo,
         ProviderId::MimoSg,
         ProviderId::OpenCodeGo,
@@ -52,6 +60,8 @@ impl ProviderId {
         ProviderId::DeepSeek,
         ProviderId::OpenRouter,
         ProviderId::StepFun,
+        ProviderId::WorkBuddy,
+        ProviderId::Magpie,
     ];
 
     /// 配置文件 / CLI 使用的稳定字符串 key。
@@ -71,6 +81,8 @@ impl ProviderId {
             ProviderId::DeepSeek => "deepseek",
             ProviderId::OpenRouter => "openrouter",
             ProviderId::StepFun => "stepfun",
+            ProviderId::WorkBuddy => "workbuddy",
+            ProviderId::Magpie => "magpie",
         }
     }
 
@@ -100,6 +112,8 @@ impl ProviderId {
             ProviderId::DeepSeek => "DeepSeek",
             ProviderId::OpenRouter => "OpenRouter",
             ProviderId::StepFun => "阶跃星辰 StepFun",
+            ProviderId::WorkBuddy => "WorkBuddy 网关",
+            ProviderId::Magpie => "magpie 网关",
         }
     }
 
@@ -119,6 +133,8 @@ impl ProviderId {
             ProviderId::DeepSeek => "DS",
             ProviderId::OpenRouter => "OR",
             ProviderId::StepFun => "Step",
+            ProviderId::WorkBuddy => "WB",
+            ProviderId::Magpie => "MAG",
         }
     }
 
@@ -141,6 +157,10 @@ impl ProviderId {
             ProviderId::DeepSeek => &["DEEPSEEK_API_KEY"],
             ProviderId::OpenRouter => &["OPENROUTER_API_KEY"],
             ProviderId::StepFun => &[],
+            // 网关面板 api_key（写进 keyring 后即免环境变量）。
+            ProviderId::WorkBuddy => &["WORKBUDDY_API_KEY", "WB2A_API_KEY"],
+            // 本机网关：额度接口无需凭据（地址走 MAGPIE_BASE_URL / 配置项）。
+            ProviderId::Magpie => &[],
             ProviderId::GlmZai | ProviderId::GlmZhipu => &["GLM_API_KEY", "ZHIPU_API_KEY"],
             ProviderId::KimiCode => &["KIMI_API_KEY", "MOONSHOT_API_KEY"],
             // OAuth 类（Antigravity/Codex/Claude/Grok）没有静态 API key。
@@ -161,6 +181,8 @@ pub enum CredentialKind {
     ApiKey,
     Cookie,
     OAuth,
+    /// **无需凭据**的本机网关（magpie）：额度接口只听回环，"已添加" = 启用。
+    Local,
 }
 
 impl ProviderId {
@@ -171,6 +193,7 @@ impl ProviderId {
         match self {
             ProviderId::Mimo | ProviderId::MimoSg | ProviderId::StepFun => CredentialKind::Cookie,
             ProviderId::Antigravity | ProviderId::Codex => CredentialKind::OAuth,
+            ProviderId::Magpie => CredentialKind::Local,
             _ => CredentialKind::ApiKey,
         }
     }
@@ -287,6 +310,116 @@ impl Money {
     }
 }
 
+/// Antigravity 按模型组拆分的一个额度池（Gemini / 第三方 / Gemini4 …）。
+///
+/// 上游 `retrieveUserQuotaSummary` 的 `groups[].displayName` 决定池归属：
+/// `id` 是稳定键（配置 `display_quota_groups` 按它开关显示），`label` 是
+/// 面板/菜单展示名；`rolling`/`weekly`/`monthly` 是**该池内**同槽取已用
+/// 最高的投影（Gemini4 等只有周窗的池，其余槽为 `None`）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct QuotaGroup {
+    pub id: String,
+    pub label: String,
+    pub rolling: Option<UsageWindow>,
+    pub weekly: Option<UsageWindow>,
+    pub monthly: Option<UsageWindow>,
+}
+
+impl QuotaGroup {
+    pub fn window(&self, slot: WindowSlot) -> Option<&UsageWindow> {
+        match slot {
+            WindowSlot::Rolling => self.rolling.as_ref(),
+            WindowSlot::Weekly => self.weekly.as_ref(),
+            WindowSlot::Monthly => self.monthly.as_ref(),
+        }
+    }
+
+    /// 该池消耗最严重的窗口（分组 chip 的边框色 / 告警判据同款语义）。
+    pub fn worst_used(&self) -> Option<(WindowSlot, f64)> {
+        WindowSlot::ALL
+            .into_iter()
+            .filter_map(|slot| self.window(slot).and_then(|w| w.pct()).map(|p| (slot, p)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// 状态栏标签列的短标签（宽度预算有限）：
+    /// Gemini → `G`、第三方 → `3P`、Gemini4 → `G4`；未知池取展示名的字母数字
+    /// 前 3 个大写（取不到 → `M`）。
+    pub fn short_tag(&self) -> String {
+        match self.id.as_str() {
+            "gemini" => "G".into(),
+            "third_party" => "3P".into(),
+            "gemini4" => "G4".into(),
+            _ => {
+                let tag: String = self
+                    .label
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric())
+                    .map(|c| c.to_ascii_uppercase())
+                    .take(3)
+                    .collect();
+                if tag.is_empty() { "M".into() } else { tag }
+            }
+        }
+    }
+}
+
+/// 一条**派生指标**（非百分比额度）：`今日消耗 28.03 cr`、`4.9 cr/M token`。
+///
+/// 只用于展示（条上跟余额后面、面板里成行），**不参与**「最紧张窗口」与
+/// 低额度告警 —— 它们没有"剩余百分比"的语义。`tone` 决定数值颜色
+/// （`None` = 常规前景色）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct Metric {
+    pub label: String,
+    pub value: String,
+    /// 数值强调色语义：`None` = 常规；`Some("warn")` = 告警色。
+    pub tone: Option<String>,
+    /// 只进详情面板、不上状态栏（任务栏宽度有限，次要观测值留给面板）。
+    pub panel_only: bool,
+}
+
+/// 上游池的逐账号明细（详情面板专用；条上不画）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct SubRow {
+    /// 账号名（上游昵称，如 `150****8440`）。
+    pub name: String,
+    /// 余额（积分）文本；缺失 = 空串。
+    pub balance: String,
+    /// 今日消耗文本；缺失 = 空串。
+    pub today: String,
+    /// 状态说明（`正常` / `冷却中` / `已禁用` / `签到未做` …）；空 = 不显示。
+    pub state: String,
+    /// 该行是否为异常态（面板用告警色画状态）。
+    pub warn: bool,
+}
+
+/// 组池列表投影回顶层三窗口（过滤隐藏组后重算顶层用）：同槽取已用最高。
+pub fn project_groups_top(
+    groups: &[QuotaGroup],
+) -> (Option<UsageWindow>, Option<UsageWindow>, Option<UsageWindow>) {
+    let mut out: [Option<UsageWindow>; 3] = [None, None, None];
+    for g in groups {
+        for (idx, slot) in [WindowSlot::Rolling, WindowSlot::Weekly, WindowSlot::Monthly]
+            .into_iter()
+            .enumerate()
+        {
+            let Some(w) = g.window(slot) else { continue };
+            let take = match &out[idx] {
+                None => true,
+                // 与 providers::antigravity::project 同判据：raw percent 比 max
+                Some(cur) => w.percent.unwrap_or(-1.0) > cur.percent.unwrap_or(-1.0),
+            };
+            if take {
+                out[idx] = Some(w.clone());
+            }
+        }
+    }
+    (out[0].take(), out[1].take(), out[2].take())
+}
+
 /// 单个 provider 的一次观测结果（面板一行 = 一个 snapshot）。
 ///
 /// `row_key`：条/存储层的行标识。默认空 = 归一为 `provider.as_str()`；
@@ -302,6 +435,17 @@ pub struct ProviderSnapshot {
     pub account_label: Option<String>,
     /// 会员档位（GLM level、Kimi membership 等）。
     pub level: Option<String>,
+    /// **上游供应商标识**（magpie 行专用）：条/面板按它选 logo 与短名
+    /// （`codex` / `qoder-cn` / `minimax-code` …），账号是"网关里的哪个号"。
+    /// `None` = 用本 provider 自己的标识（其余 provider 恒 None）。
+    #[serde(default)]
+    pub brand: Option<String>,
+    /// 按模型组拆分的额度池（Antigravity：Gemini / 第三方 / Gemini4）。
+    /// 空表 = 上游没有分组信息（其它 provider / AGY 抓取失败），显示层走
+    /// 顶层三窗口的合并语义。顶层 `rolling/weekly/monthly` 恒为跨池最差投影
+    /// （过滤隐藏组后在轮询侧重算，见 `poll::filter_quota_groups`）。
+    #[serde(default)]
+    pub groups: Vec<QuotaGroup>,
     /// 套餐**已过期**（上游明确告知时置位：MiMo `tokenPlan/detail.expired`、
     /// StepFun `subscription.expired_at` 已过）。显示层据此隐藏整行
     /// （见 `poll::filter_expired_plans` + `Settings::hide_expired_plans`）；
@@ -314,6 +458,15 @@ pub struct ProviderSnapshot {
     pub use_balance: bool,
     /// 金额类余额（能取到才显示）。
     pub balance: Option<Money>,
+    /// 自建网关的**派生指标行**（WorkBuddy：今日消耗积分 / 每兆 token 积分）。
+    /// 全是展示用文本 + 严重度着色，不参与「最紧张窗口」与低额度告警
+    /// （它们不是百分比额度）。空表 = 无派生指标。
+    #[serde(default)]
+    pub metrics: Vec<Metric>,
+    /// 上游池的**逐账号明细**（WorkBuddy：每个上游账号的积分 / 消耗 / 状态）。
+    /// 只出现在详情面板（条上保持一行聚合）；空表 = 无明细。
+    #[serde(default)]
+    pub sub_rows: Vec<SubRow>,
     /// 错误码（`no-key` / `http` / `api` / `exec` …）。
     pub error: Option<String>,
     /// 错误详情（展示给用户）。
@@ -329,12 +482,16 @@ impl ProviderSnapshot {
             row_key: String::new(),
             account_label: None,
             level: None,
+            brand: None,
+            groups: Vec::new(),
             plan_expired: false,
             rolling: None,
             weekly: None,
             monthly: None,
             use_balance: false,
             balance: None,
+            metrics: Vec::new(),
+            sub_rows: Vec::new(),
             error: None,
             message: None,
             fetched_at: now_sec(),
@@ -392,7 +549,12 @@ impl ProviderSnapshot {
 
     /// 是否拿到了套餐窗口或余额（区分"有内容"和"只有错误/空"）。
     pub fn has_data(&self) -> bool {
-        self.rolling.is_some() || self.weekly.is_some() || self.monthly.is_some() || self.balance.is_some()
+        self.rolling.is_some()
+            || self.weekly.is_some()
+            || self.monthly.is_some()
+            || self.balance.is_some()
+            // 派生指标也是有效内容（网关只给消耗、余额一时取不到时不该判空）。
+            || !self.metrics.is_empty()
     }
 
     pub fn is_ok(&self) -> bool {
@@ -564,5 +726,73 @@ mod tests {
             ..Default::default()
         };
         assert!(w.rate_limited());
+    }
+
+    // ---- Antigravity 额度分组（QuotaGroup / project_groups_top） ----
+
+    fn group(id: &str, label: &str, rolling: Option<f64>, weekly: Option<f64>) -> QuotaGroup {
+        QuotaGroup {
+            id: id.into(),
+            label: label.into(),
+            rolling: rolling.map(UsageWindow::new_percent),
+            weekly: weekly.map(UsageWindow::new_percent),
+            monthly: None,
+        }
+    }
+
+    /// 组池 serde：缺 `groups` 字段的旧 JSON 解析为空表（新字段纯增量）。
+    #[test]
+    fn quota_groups_default_when_field_missing() {
+        let s = ProviderSnapshot::error(ProviderId::Mimo, "no-key", "未配置 API Key");
+        let mut v = serde_json::to_value(&s).unwrap();
+        v.as_object_mut().unwrap().remove("groups");
+        let back: ProviderSnapshot = serde_json::from_value(v).unwrap();
+        assert!(back.groups.is_empty());
+        // 带组的快照 roundtrip 保真
+        let mut with = ProviderSnapshot::new(ProviderId::Antigravity);
+        with.groups = vec![group("gemini", "Gemini 模型", Some(10.0), Some(2.0))];
+        let back: ProviderSnapshot =
+            serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+        assert_eq!(back.groups.len(), 1);
+        assert_eq!(back.groups[0].id, "gemini");
+        assert_eq!(back.groups[0].weekly.as_ref().unwrap().percent, Some(2.0));
+    }
+
+    /// 短标签映射：已知池固定文案；未知池取字母数字前 3 大写；取不到落 M。
+    #[test]
+    fn quota_group_short_tags() {
+        assert_eq!(group("gemini", "Gemini 模型", None, None).short_tag(), "G");
+        assert_eq!(group("third_party", "第三方模型", None, None).short_tag(), "3P");
+        assert_eq!(group("gemini4", "Gemini4 模型", None, None).short_tag(), "G4");
+        assert_eq!(group("custom", "custom pool", None, None).short_tag(), "CUS");
+        // 中文标签无字母数字 → M；worst/window 访问器覆盖三槽
+        assert_eq!(group("x", "自定义池", None, None).short_tag(), "M");
+        let g = group("gemini", "Gemini", Some(10.0), Some(90.0));
+        assert_eq!(
+            g.worst_used(),
+            Some((WindowSlot::Weekly, 90.0))
+        );
+        assert!(g.window(WindowSlot::Monthly).is_none());
+    }
+
+    /// 跨组投影：同槽取已用最高；空组表 / 全缺槽 → None（绝不造 0）。
+    #[test]
+    fn project_groups_top_picks_worst_per_slot() {
+        let groups = vec![
+            group("gemini", "Gemini", Some(10.0), Some(2.0)),
+            group("third_party", "第三方", Some(95.0), None),
+            group("gemini4", "G4", None, Some(41.0)),
+        ];
+        let (r, w, m) = project_groups_top(&groups);
+        assert_eq!(r.unwrap().percent, Some(95.0), "5h 槽跨组取最高（第三方）");
+        assert_eq!(w.unwrap().percent, Some(41.0), "周槽跨组取最高（Gemini4）");
+        assert!(m.is_none(), "没有任何组有月窗 → None");
+        // 只剩 Gemini 时顶层回落到它自己的窗口
+        let (r, w, _) = project_groups_top(&groups[..1]);
+        assert_eq!(r.unwrap().percent, Some(10.0));
+        assert_eq!(w.unwrap().percent, Some(2.0));
+        // 空表全 None
+        let (r, w, m) = project_groups_top(&[]);
+        assert!(r.is_none() && w.is_none() && m.is_none());
     }
 }

@@ -12,26 +12,19 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
+use crate::model::ProviderId;
 use crate::strip::App;
-use crate::strip::layout::local_hm;
+use crate::strip::layout::{account_tag, local_hm};
 use crate::strip::paint::fill_wchars;
 
 /// 托盘回调消息（lparam 低 16 位 = 鼠标消息码）。
 pub const TRAY_MSG: u32 = 0x8000 + 20;
 
 /// 托盘状态（HICON 句柄跨线程以 isize 存）。
+#[derive(Default)]
 pub struct TrayState {
     pub icon: isize,
     pub added: bool,
-}
-
-impl Default for TrayState {
-    fn default() -> Self {
-        Self {
-            icon: 0,
-            added: false,
-        }
-    }
 }
 
 impl App {
@@ -88,9 +81,7 @@ impl App {
             .iter()
             .filter(|r| r.error.is_none())
             .filter_map(|r| r.worst_used().map(|(_, p)| p))
-            .fold(None::<f64>, |acc, p| {
-                Some(acc.map_or(p, |a: f64| a.max(p)))
-            });
+            .fold(None::<f64>, |acc, p| Some(acc.map_or(p, |a: f64| a.max(p))));
         unsafe {
             let icon = match crate::icon::make_icon(worst, content.low_threshold) {
                 Ok(i) => i,
@@ -163,21 +154,36 @@ impl App {
 }
 
 /// tooltip 摘要：`MiMo 63% · GO 2% · AGY --`（超长由 fill_wchars 截到 127 UTF-16）。
+/// 同一 provider 多账号（多行）时每段带账号短标签：`AGY·ye26 2% · AGY·sk01 5%`。
 fn tray_tip(content: &super::Content) -> String {
     if content.rows.is_empty() {
         return "没有启用的额度来源".to_string();
+    }
+    // 多账号判定：同 provider ≥2 行 → 该 provider 的段加账号短标签。
+    let mut counts: std::collections::BTreeMap<ProviderId, usize> =
+        std::collections::BTreeMap::new();
+    for r in &content.rows {
+        *counts.entry(r.provider).or_default() += 1;
     }
     let parts: Vec<String> = content
         .rows
         .iter()
         .map(|r| {
-            let short = r.provider.short_name();
+            let short = super::layout::row_short(r);
+            let tag = account_tag(r, counts.get(&r.provider).is_some_and(|n| *n >= 2));
+            let name = match &tag {
+                Some(t) => format!("{short}·{t}"),
+                None => short.to_string(),
+            };
             if r.error.is_some() {
-                format!("{short} !")
+                format!("{name} !")
             } else {
                 match r.worst_used() {
-                    Some((_, p)) => format!("{short} {:.0}%", p),
-                    None => r.balance.map(|b| format!("{short} {}", b.format())).unwrap_or_else(|| format!("{short} --")),
+                    Some((_, p)) => format!("{name} {:.0}%", p),
+                    None => r
+                        .balance
+                        .map(|b| format!("{name} {}", b.format()))
+                        .unwrap_or_else(|| format!("{name} --")),
                 }
             }
         })
@@ -222,11 +228,45 @@ mod tests {
             strip_visible: true,
             show_all_monitors: true,
             style: StripStyle::Chips,
+            group_order: Vec::new(),
             any_enabled: true,
             any_content: true,
             in_grace: false,
         };
         assert_eq!(tray_tip(&content), "MiMo 63% · GO -- · AGY !");
+    }
+
+    /// 同一 provider 多账号：tooltip 每段带账号短标签（邮箱 @ 前段截 4 字）；
+    /// 单账号 provider 不加标签。
+    #[test]
+    fn tip_marks_multi_account_rows_with_short_tags() {
+        let mut a = ProviderSnapshot::new(ProviderId::Antigravity);
+        a.row_key = "antigravity:aaaaaaaaaaaaaaaaaaaaaaaa".into();
+        a.account_label = Some("ye267@gmail.com".into());
+        a.weekly = Some(UsageWindow::new_percent(2.0));
+        a.fetched_at = 0;
+        let mut b = ProviderSnapshot::new(ProviderId::Antigravity);
+        b.row_key = "antigravity:bbbbbbbbbbbbbbbbbbbbbbbb".into();
+        b.account_label = Some("sk01096691696@gmail.com".into());
+        b.weekly = Some(UsageWindow::new_percent(5.0));
+        b.fetched_at = 0;
+        let mut mimo = ProviderSnapshot::new(ProviderId::Mimo);
+        mimo.monthly = Some(UsageWindow::new_percent(63.0));
+        mimo.fetched_at = 0;
+        let content = Content {
+            rows: vec![a, b, mimo],
+            low_threshold: 10,
+            text_pct: 100,
+            dock_left: false,
+            strip_visible: true,
+            show_all_monitors: true,
+            style: StripStyle::Chips,
+            group_order: Vec::new(),
+            any_enabled: true,
+            any_content: true,
+            in_grace: false,
+        };
+        assert_eq!(tray_tip(&content), "AGY·ye26 2% · AGY·sk01 5% · MiMo 63%");
     }
 
     #[test]
@@ -243,6 +283,7 @@ mod tests {
             strip_visible: true,
             show_all_monitors: true,
             style: StripStyle::Chips,
+            group_order: Vec::new(),
             any_enabled: true,
             any_content: false,
             in_grace: true,
@@ -273,6 +314,7 @@ mod tests {
             strip_visible: true,
             show_all_monitors: true,
             style: StripStyle::Chips,
+            group_order: Vec::new(),
             any_enabled: true,
             any_content: true,
             in_grace: false,

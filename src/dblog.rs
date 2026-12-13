@@ -3,6 +3,7 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// 单个日志上限；超过轮转成 `debug.log.1`（只留最近一份历史）。
@@ -10,6 +11,10 @@ const MAX_LOG_BYTES: u64 = 1 << 20; // 1 MiB
 const SIZE_CHECK_EVERY: u32 = 64;
 
 static WRITES: AtomicU32 = AtomicU32::new(0);
+
+/// 写盘串行化：UI / 轮询 / 登录多个线程并发写，轮转（remove+rename）不是原子的，
+/// 不加锁时两个线程同拍轮转会把刚写的一段日志连文件一起弄丢。
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn path() -> PathBuf {
     let dir = std::env::var_os("LOCALAPPDATA")
@@ -20,6 +25,11 @@ pub fn path() -> PathBuf {
 
 pub fn log(msg: &str) {
     let p = path();
+    // 日志永不 panic：锁中毒（某次写日志时 panic）时降级为不写，
+    // 而不是在“记录错误”的路径上再制造一个 panic。
+    let Ok(_guard) = WRITE_LOCK.lock() else {
+        return;
+    };
     if let Some(parent) = p.parent() {
         let _ = std::fs::create_dir_all(parent);
     }

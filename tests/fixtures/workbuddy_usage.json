@@ -1,0 +1,42 @@
+{
+  "totals": {
+    "credits": 28.029999999999994,
+    "total_tokens": 6359178,
+    "credits_per_1m_tokens": 4.4078023920701686,
+    "requests": 89
+  },
+  "credit_by_account": [
+    {
+      "key": "845f9cc9-eda4-4544-b0e6-72695c3df75f",
+      "nickname": "175****7176",
+      "requests": 6,
+      "credits": 0.08,
+      "credit_samples": 6,
+      "credit_tokens": 4171,
+      "credits_per_1m_tokens": 19.18005274514505,
+      "cache_hit_tokens": 1152,
+      "cache_miss_tokens": 1992,
+      "cache_hit_rate": 36.6412213740458
+    },
+    {
+      "key": "5832e910-1957-40be-bbbb-a07a468b4f53",
+      "nickname": "灯火阑珊",
+      "requests": 1,
+      "credits": 0.02,
+      "credit_samples": 1,
+      "credit_tokens": 703,
+      "credits_per_1m_tokens": 28.44950213371266,
+      "cache_miss_tokens": 691
+    },
+    {
+      "key": "1fa825eb-633d-47d7-a25b-e789f34c3139",
+      "nickname": "193****3905",
+      "requests": 1,
+      "credits": 0.02,
+      "credit_samples": 1,
+      "credit_tokens": 661,
+      "credits_per_1m_tokens": 30.257186081694403,
+      "cache_miss_tokens": 646
+    }
+  ]
+}

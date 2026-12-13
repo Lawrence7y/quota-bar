@@ -98,6 +98,7 @@ fn device_claims(token: &str) -> Option<Value> {
 /// **必须非空且与 token 一致**：实测（匿名 token 打真实服务端）
 /// - 业务接口：webid 空/垃圾 → `oasis-token is embezzled`；正确 → `not a logined oasis account`；
 /// - 续期接口：webid 空 → `invalid_argument: oasis header is invalid`；垃圾反而 200。
+///
 /// 所以这里逐段扫（不写死第 6 段）以容忍点分段数差异；解不出就由调用方报"粘贴内容不对"。
 pub(crate) fn device_id_of(token: &str) -> Option<String> {
     // 先试约定的设备段（[6]），再逐段兜底。
@@ -224,8 +225,8 @@ fn rpc_error(v: &Value, status: u16) -> Option<(String, String)> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    if let Some(code) = obj.get("code").and_then(Value::as_str) {
-        if !code.is_empty() && code != "ok" && code != "OK" && code != "0" {
+    if let Some(code) = obj.get("code").and_then(Value::as_str)
+        && !code.is_empty() && code != "ok" && code != "OK" && code != "0" {
             let is_auth = matches!(code, "unauthenticated" | "permission_denied")
                 || message.contains("token")
                 || message.contains("auth");
@@ -238,7 +239,6 @@ fn rpc_error(v: &Value, status: u16) -> Option<(String, String)> {
                 },
             ));
         }
-    }
     if status == 401 || status == 403 {
         return Some(("auth".into(), format!("StepFun 鉴权失败（HTTP {status}）")));
     }
@@ -509,11 +509,10 @@ impl StepFunProvider {
                     crate::dblog::log("stepfun: refresh returned a different oasis_id（会话已死）");
                     return None;
                 }
-                if let Some(r) = self.secret_ref.as_deref() {
-                    if secrets::put(r, &new_token).is_ok() {
+                if let Some(r) = self.secret_ref.as_deref()
+                    && secrets::put(r, &new_token).is_ok() {
                         crate::dblog::log("stepfun: session refreshed + persisted");
                     }
-                }
                 Some(new_token)
             }
             Err(e) => {

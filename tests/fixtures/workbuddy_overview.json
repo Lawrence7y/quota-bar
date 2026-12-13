@@ -1,0 +1,36 @@
+{
+  "accounts": [
+    {
+      "uid": "1fa825eb-633d-47d7-a25b-e789f34c3139",
+      "nickname": "193****3905",
+      "credits": 5074,
+      "credits_total": 6816,
+      "disabled": false,
+      "cooling": false,
+      "checkin_done": true
+    },
+    {
+      "uid": "5832e910-1957-40be-bbbb-a07a468b4f53",
+      "nickname": "灯火阑珊",
+      "credits": 4006,
+      "credits_total": 7249,
+      "disabled": false,
+      "cooling": false,
+      "checkin_done": true
+    },
+    {
+      "uid": "845f9cc9-eda4-4544-b0e6-72695c3df75f",
+      "nickname": "175****7176",
+      "credits": 4672,
+      "credits_total": 6817,
+      "disabled": true,
+      "cooling": false,
+      "checkin_done": true
+    }
+  ],
+  "healthy": 2,
+  "total": 3,
+  "cooling": 0,
+  "disabled": 1,
+  "paused": 0
+}

@@ -21,16 +21,16 @@
 //! 低额度气泡通知 / 开机自启 / 退出
 //! ```
 
-use windows::core::{PCWSTR, w};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CheckMenuRadioItem, CreatePopupMenu, DestroyMenu, GA_ROOT, GetAncestor,
-    GetCursorPos, HMENU, MF_BYCOMMAND, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
-    MENU_ITEM_FLAGS, PostMessageW, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    GetCursorPos, HMENU, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_GRAYED, MF_POPUP,
+    MF_SEPARATOR, MF_STRING, PostMessageW, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     TRACK_POPUP_MENU_FLAGS, TrackPopupMenu, WM_NULL,
 };
+use windows::core::{PCWSTR, w};
 
-use crate::config::{account_key, should_show_account, should_show_on, Settings, StripStyle};
+use crate::config::{Settings, StripStyle, account_key, should_show_account, should_show_on};
 use crate::model::{CredentialKind, ProviderId};
 use crate::oauth::AccountInfo;
 use crate::providers;
@@ -62,9 +62,9 @@ pub const MID_STYLE_TEXT: usize = 1061;
 pub const MID_DISP_BASE: usize = 1100;
 /// 显示器勾选上限：物理屏 ≥8 块时按枚举序截断（8 屏以上极罕见，够用）。
 pub const MAX_MENU_DISPLAYS: usize = 8;
-/// 每 provider 的**账号槽位**上限（显示勾选段与移除段共用布局）：
-/// 超出的账号从菜单截断（CLI `quota-bar accounts` 仍看得到全部）。
-pub const MAX_MENU_ACCOUNTS: usize = 6;
+/// 每 provider 的**账号槽位**上限（显示勾选段与移除段共用布局）。
+/// 本机网关账号由 magpie 动态汇总，留出更大的菜单槽位，避免账号存在却无法设置。
+pub const MAX_MENU_ACCOUNTS: usize = 32;
 /// provider 总开关基址：`MID_PROV_BASE + ProviderId::ALL 下标`
 /// （仅**已添加**的 provider 才会以该 id 发出 —— 供应商管理只列已添加的）。
 pub const MID_DATA_BASE: usize = 3500;
@@ -74,14 +74,30 @@ pub const MID_RESET_POS_ALL: usize = 1070;
 pub const MID_SCREEN_BASE: usize = 3800;
 pub const MID_SCREEN_AUTO_BASE: usize = 4000;
 pub const MID_ORDER_BASE: usize = 4100;
+/// Antigravity「额度分组」勾选基址：`MID_GROUP_BASE + AGY_QUOTA_GROUPS 下标`
+/// （固定 3 项：Gemini / 第三方 / Gemini4）。
+pub const MID_GROUP_BASE: usize = 4200;
+/// 「模块显示屏」radio 连续区段基址：每个（账号×可见池）条目占
+/// `MAX_MENU_DISPLAYS + 1` 个槽（槽 0 = 跟随，槽 1.. = 显示器n）。
+/// 条目枚举序 = 账号序 × `AGY_QUOTA_GROUPS` 序（跳过隐藏池）——build 与
+/// `map_id` 用同一枚举解码。
+pub const MID_GROUP_SCREEN_BASE: usize = 4300;
+/// Antigravity 额度分组的（组 id, 菜单文案）——顺序即菜单序。
+/// 组 id 与 `providers::antigravity::quota_scope` 的池化结果、配置
+/// `display_quota_groups` 的键同源。
+pub const AGY_QUOTA_GROUPS: [(&str, &str); 3] = [
+    ("gemini", "Gemini 模型（5小时 + 周）"),
+    ("third_party", "第三方模型（5小时 + 周）"),
+    ("gemini4", "Gemini4 模型（周）"),
+];
 pub const MID_PROV_BASE: usize = 3100;
 /// 「添加账号」子菜单项基址：`MID_ADD_BASE + ALL 下标`（全表供应商，与是否已添加
 /// 无关 —— 点击弹凭据输入框 / OAuth 登录，语义 = 再加一个账号）。
 pub const MID_ADD_BASE: usize = 3200;
 /// 账号显示勾选基址：`MID_ACC_BASE + 下标*MAX_MENU_ACCOUNTS + 账号槽`。
-pub const MID_ACC_BASE: usize = 3300;
+pub const MID_ACC_BASE: usize = 6000;
 /// 移除账号基址：`MID_DEL_BASE + 下标*MAX_MENU_ACCOUNTS + 账号槽`。
-pub const MID_DEL_BASE: usize = 3400;
+pub const MID_DEL_BASE: usize = 7000;
 
 /// 字号档位：菜单 id → 百分比（80/100/120/140，id 连续）。
 pub const FONT_PRESETS: [(usize, u32); 4] = [
@@ -111,8 +127,14 @@ pub enum MenuCmd {
     AddAccount(ProviderId),
     PasteCookie(ProviderId),
     DisplayMode(ProviderId, crate::config::DisplayMode),
+    /// Antigravity 额度分组显示开关（组 id：`gemini` / `third_party` / `gemini4`，
+    /// 目标显示状态）。过滤在轮询侧（存储即视图），条/面板/告警一致生效。
+    QuotaGroupDisplay(String, bool),
     ResetPosition(Option<ProviderId>),
     ProviderScreen(ProviderId, Option<String>),
+    /// 「模块显示屏」：Antigravity「账号×池」模块钉到某显示器
+    /// （`Some(device)`）/ 跟随所有显示器（`None`）。键 = [`crate::config::group_module_key`]。
+    GroupScreen(String, Option<String>),
     ProviderOrder(ProviderId, i32),
     /// 「移除账号」：删该账号（OAuth 账号表 / keyring 凭据 + 配置）。
     RemoveAccount(ProviderId, String),
@@ -145,7 +167,13 @@ fn append_popup(parent: HMENU, child: HMENU, text: PCWSTR) {
 
 /// 动态字符串条目（显示名/账号等非 `w!` 字面量）：UTF-16 存进 `keep`
 /// 保活到 TrackPopupMenu 返回（blue 同款手法）。
-fn append_flags(menu: HMENU, flags: MENU_ITEM_FLAGS, id: usize, text: &str, keep: &mut Vec<Vec<u16>>) {
+fn append_flags(
+    menu: HMENU,
+    flags: MENU_ITEM_FLAGS,
+    id: usize,
+    text: &str,
+    keep: &mut Vec<Vec<u16>>,
+) {
     keep.push(text.encode_utf16().chain(std::iter::once(0)).collect());
     let p = PCWSTR(keep.last().unwrap().as_ptr());
     unsafe {
@@ -179,30 +207,53 @@ pub fn show_preference(owner: HWND, cfg: &Settings, font: bool) -> Option<MenuCm
         let root = CreatePopupMenu().ok()?;
         if font {
             for (id, pct) in FONT_PRESETS {
-                append_item(root,id,preset_label(pct),cfg.text_pct()==pct);
+                append_item(root, id, preset_label(pct), cfg.text_pct() == pct);
             }
         } else {
-            for (id, seconds, label) in [(MID_INT30,30,w!("30秒")),
-                (MID_INT60,60,w!("60秒")),(MID_INT300,300,w!("5分钟"))] {
-                append_item(root,id,label,cfg.poll_interval().as_secs()==seconds);
+            for (id, seconds, label) in [
+                (MID_INT30, 30, w!("30秒")),
+                (MID_INT60, 60, w!("60秒")),
+                (MID_INT300, 300, w!("5分钟")),
+            ] {
+                append_item(root, id, label, cfg.poll_interval().as_secs() == seconds);
             }
         }
-        let mut pt=POINT::default(); let _=GetCursorPos(&mut pt);
-        let _=SetForegroundWindow(owner);
-        let selected=TrackPopupMenu(root,TRACK_POPUP_MENU_FLAGS(TPM_RETURNCMD.0),
-            pt.x,pt.y,0,owner,None);
-        let _=DestroyMenu(root);
-        let _=PostMessageW(owner,WM_NULL,WPARAM(0),LPARAM(0));
-        if selected.as_bool() { map_id(selected.0 as usize,cfg,&[],&[]) } else { None }
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(owner);
+        let selected = TrackPopupMenu(
+            root,
+            TRACK_POPUP_MENU_FLAGS(TPM_RETURNCMD.0),
+            pt.x,
+            pt.y,
+            0,
+            owner,
+            None,
+        );
+        let _ = DestroyMenu(root);
+        let _ = PostMessageW(owner, WM_NULL, WPARAM(0), LPARAM(0));
+        if selected.as_bool() {
+            map_id(selected.0 as usize, cfg, &[], &[])
+        } else {
+            None
+        }
     }
 }
 
 fn provider_icon(menu: HMENU, position: u32, provider: ProviderId) {
     use windows::Win32::UI::WindowsAndMessaging::{MENUITEMINFOW, MIIM_BITMAP, SetMenuItemInfoW};
-    let Some(bitmap) = super::logos::logo_bitmap(provider,20) else { return; };
-    let info=MENUITEMINFOW { cbSize:std::mem::size_of::<MENUITEMINFOW>() as u32,
-        fMask:MIIM_BITMAP,hbmpItem:bitmap,..Default::default() };
-    unsafe { let _=SetMenuItemInfoW(menu,position,true,&info); }
+    let Some(bitmap) = super::logos::logo_bitmap(provider, 20) else {
+        return;
+    };
+    let info = MENUITEMINFOW {
+        cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+        fMask: MIIM_BITMAP,
+        hbmpItem: bitmap,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = SetMenuItemInfoW(menu, position, true, &info);
+    }
 }
 
 /// 「添加账号」条目文案：OAuth = 登录；Cookie = 平台 Cookie；其余 = API key。
@@ -211,6 +262,8 @@ fn add_account_label(id: ProviderId) -> String {
         CredentialKind::OAuth => format!("＋ 登录新账号（{}）", id.display_name()),
         CredentialKind::Cookie => format!("＋ 添加账号…（{} · 网页登录）", id.display_name()),
         CredentialKind::ApiKey => format!("＋ 添加账号…（{}）", id.display_name()),
+        // 本机网关没有凭据可加（账号在上游网关里）。
+        CredentialKind::Local => "（本机网关 · 无需凭据）".to_string(),
     }
 }
 
@@ -243,6 +296,7 @@ pub fn show(
     cfg: &Settings,
     accounts: &[(ProviderId, Vec<AccountInfo>)],
     displays: &[DisplayInfo],
+    live_groups: &[String],
 ) -> Option<MenuCmd> {
     unsafe {
         let Ok(root) = CreatePopupMenu() else {
@@ -255,7 +309,15 @@ pub fn show(
             .iter()
             .map(|id| providers::is_configured(cfg, *id))
             .collect();
-        if !build(root, cfg, &configured, accounts, displays, &mut keep) {
+        if !build(
+            root,
+            cfg,
+            &configured,
+            accounts,
+            displays,
+            live_groups,
+            &mut keep,
+        ) {
             let _ = DestroyMenu(root);
             return None;
         }
@@ -299,6 +361,7 @@ fn build(
     configured: &[bool],
     accounts: &[(ProviderId, Vec<AccountInfo>)],
     displays: &[DisplayInfo],
+    live_groups: &[String],
     keep: &mut Vec<Vec<u16>>,
 ) -> bool {
     unsafe {
@@ -315,7 +378,11 @@ fn build(
             m_pos,
             MID_POS_LEFT as u32,
             MID_POS_RIGHT as u32,
-            if cfg.dock_left() { MID_POS_LEFT } else { MID_POS_RIGHT } as u32,
+            if cfg.dock_left() {
+                MID_POS_LEFT
+            } else {
+                MID_POS_RIGHT
+            } as u32,
             MF_BYCOMMAND.0,
         );
         append_popup(root, m_pos, w!("位置"));
@@ -330,7 +397,11 @@ fn build(
             m_mon,
             MID_MON_ALL as u32,
             MID_MON_PRIMARY as u32,
-            if cfg.show_all_monitors { MID_MON_ALL } else { MID_MON_PRIMARY } as u32,
+            if cfg.show_all_monitors {
+                MID_MON_ALL
+            } else {
+                MID_MON_PRIMARY
+            } as u32,
             MF_BYCOMMAND.0,
         );
         // ── 每块物理屏一个勾选项（实时探测，每次打开重枚举，热插拔后仍准）：
@@ -341,9 +412,19 @@ fn build(
             append_placeholder(m_mon, "未检测到显示器", keep);
         } else {
             for (i, d) in displays.iter().take(MAX_MENU_DISPLAYS).enumerate() {
-                let checked =
-                    should_show_on(&cfg.display_devices, &d.device, d.primary, cfg.show_all_monitors);
-                append_flags(m_mon, checked_flag(checked), MID_DISP_BASE + i, &display_label(i, d), keep);
+                let checked = should_show_on(
+                    &cfg.display_devices,
+                    &d.device,
+                    d.primary,
+                    cfg.show_all_monitors,
+                );
+                append_flags(
+                    m_mon,
+                    checked_flag(checked),
+                    MID_DISP_BASE + i,
+                    &display_label(i, d),
+                    keep,
+                );
             }
         }
         append_popup(root, m_mon, w!("多屏显示"));
@@ -429,7 +510,7 @@ fn build(
         let Ok(m_manage) = CreatePopupMenu() else {
             return false;
         };
-        let manage_indices = configured_indices(&configured);
+        let manage_indices = configured_indices(configured);
         for i in manage_indices.iter().copied() {
             let id = &ProviderId::ALL[i];
             let Ok(m_prov) = CreatePopupMenu() else {
@@ -443,8 +524,17 @@ fn build(
             );
             let _ = AppendMenuW(m_prov, MF_SEPARATOR, 0, PCWSTR::null());
             let accs = provider_accounts(accounts, *id);
+            let local = id.credential_kind() == CredentialKind::Local;
             if accs.is_empty() {
-                append_placeholder(m_prov, "（暂无账号）", keep);
+                append_placeholder(
+                    m_prov,
+                    if local {
+                        "（网关未运行或暂无账号）"
+                    } else {
+                        "（暂无账号）"
+                    },
+                    keep,
+                );
             } else {
                 for (slot, acc) in accs.iter().take(MAX_MENU_ACCOUNTS).enumerate() {
                     let checked = should_show_account(&cfg.display_accounts, *id, &acc.id);
@@ -456,59 +546,160 @@ fn build(
                         keep,
                     );
                 }
-            }
-            let _ = AppendMenuW(m_prov, MF_SEPARATOR, 0, PCWSTR::null());
-            append_flags(
-                m_prov,
-                MENU_ITEM_FLAGS(MF_STRING.0),
-                MID_ADD_BASE + i,
-                &add_account_label(*id),
-                keep,
-            );
-            if id.credential_kind() == CredentialKind::Cookie {
-                append_flags(m_prov, MENU_ITEM_FLAGS(MF_STRING.0), MID_PASTE_BASE + i,
-                    "手动粘贴 Cookie…", keep);
-            }
-            // 移除账号：单账号 → 直接一项；多账号 → 子菜单逐账号列出。
-            if accs.len() == 1 {
-                append_flags(
-                    m_prov,
-                    MENU_ITEM_FLAGS(MF_STRING.0),
-                    MID_DEL_BASE + i * MAX_MENU_ACCOUNTS,
-                    "移除账号…",
-                    keep,
-                );
-            } else if accs.len() > 1 {
-                let Ok(m_del) = CreatePopupMenu() else {
-                    return false;
-                };
-                for (slot, acc) in accs.iter().take(MAX_MENU_ACCOUNTS).enumerate() {
-                    append_flags(
-                        m_del,
-                        MENU_ITEM_FLAGS(MF_STRING.0),
-                        MID_DEL_BASE + i * MAX_MENU_ACCOUNTS + slot,
-                        &account_item_label(acc),
+                if local && accs.len() > MAX_MENU_ACCOUNTS {
+                    append_placeholder(
+                        m_prov,
+                        &format!("（另有 {} 个账号未列出）", accs.len() - MAX_MENU_ACCOUNTS),
                         keep,
                     );
                 }
-                append_popup(m_prov, m_del, w!("移除账号"));
             }
-            let Ok(m_data) = CreatePopupMenu() else { return false; };
+            let _ = AppendMenuW(m_prov, MF_SEPARATOR, 0, PCWSTR::null());
+            // 本机网关（magpie）：账号在上游网关里，本机没有凭据可加 / 可删 ——
+            // 「添加供应商」里点它 = 启用，逐账号显示靠上面的勾选。
+            if !local {
+                append_flags(
+                    m_prov,
+                    MENU_ITEM_FLAGS(MF_STRING.0),
+                    MID_ADD_BASE + i,
+                    &add_account_label(*id),
+                    keep,
+                );
+                if id.credential_kind() == CredentialKind::Cookie {
+                    append_flags(
+                        m_prov,
+                        MENU_ITEM_FLAGS(MF_STRING.0),
+                        MID_PASTE_BASE + i,
+                        "手动粘贴 Cookie…",
+                        keep,
+                    );
+                }
+                // 移除账号：单账号 → 直接一项；多账号 → 子菜单逐账号列出。
+                if accs.len() == 1 {
+                    append_flags(
+                        m_prov,
+                        MENU_ITEM_FLAGS(MF_STRING.0),
+                        MID_DEL_BASE + i * MAX_MENU_ACCOUNTS,
+                        "移除账号…",
+                        keep,
+                    );
+                } else if accs.len() > 1 {
+                    let Ok(m_del) = CreatePopupMenu() else {
+                        return false;
+                    };
+                    for (slot, acc) in accs.iter().take(MAX_MENU_ACCOUNTS).enumerate() {
+                        append_flags(
+                            m_del,
+                            MENU_ITEM_FLAGS(MF_STRING.0),
+                            MID_DEL_BASE + i * MAX_MENU_ACCOUNTS + slot,
+                            &account_item_label(acc),
+                            keep,
+                        );
+                    }
+                    append_popup(m_prov, m_del, w!("移除账号"));
+                }
+            }
+            let Ok(m_data) = CreatePopupMenu() else {
+                return false;
+            };
             for (slot, mode) in crate::config::DisplayMode::ALL.into_iter().enumerate() {
-                append_flags(m_data, checked_flag(cfg.display_mode(*id) == mode),
-                    MID_DATA_BASE + i * 3 + slot, mode.label(), keep);
+                append_flags(
+                    m_data,
+                    checked_flag(cfg.display_mode(*id) == mode),
+                    MID_DATA_BASE + i * 3 + slot,
+                    mode.label(),
+                    keep,
+                );
             }
             append_popup(m_prov, m_data, w!("显示内容"));
-            append_item(m_prov, MID_ORDER_BASE + i*2, w!("排序：向前一位"), false);
-            append_item(m_prov, MID_ORDER_BASE + i*2+1, w!("排序：向后一位"), false);
-            let Ok(m_screen) = CreatePopupMenu() else { return false; };
-            let destination = cfg.provider_positions.get(id.as_str());
-            append_item(m_screen, MID_SCREEN_AUTO_BASE+i, w!("跟随多屏显示设置"), destination.is_none());
-            for (slot, display) in displays.iter().take(MAX_MENU_DISPLAYS).enumerate() {
-                append_flags(m_screen, checked_flag(destination.is_some_and(|pos| pos.device == display.device)),
-                    MID_SCREEN_BASE+i*MAX_MENU_DISPLAYS+slot, &display_label(slot,display), keep);
+            // Antigravity 额度分组：三种池分别勾选是否显示（条/面板/告警一致）。
+            // 上游本轮没返回的池在文案后缀「（上游未返回）」——开关仍然可点
+            // （配置照存），但用户能立刻看出"勾了也看不到"是上游缺数据，不是功能坏了。
+            if *id == ProviderId::Antigravity {
+                let Ok(m_groups) = CreatePopupMenu() else {
+                    return false;
+                };
+                for (slot, (gid, label)) in AGY_QUOTA_GROUPS.iter().enumerate() {
+                    let missing = !live_groups.is_empty() && !live_groups.iter().any(|g| g == gid);
+                    let text = if missing {
+                        format!("{label}（上游未返回）")
+                    } else {
+                        (*label).to_string()
+                    };
+                    append_flags(
+                        m_groups,
+                        checked_flag(cfg.show_quota_group(gid)),
+                        MID_GROUP_BASE + slot,
+                        &text,
+                        keep,
+                    );
+                }
+                append_popup(m_prov, m_groups, w!("额度分组"));
+                // 模块显示屏：每个（账号×可见池）模块一个子菜单——跟随所有
+                // 显示器 / 钉到显示器n（radio）。与拖拽跨屏等效的菜单入口。
+                let entries = agy_module_entries(cfg, accounts);
+                if !entries.is_empty() {
+                    let Ok(m_mods) = CreatePopupMenu() else {
+                        return false;
+                    };
+                    for (entry, (key, label)) in entries.iter().enumerate() {
+                        let Ok(m_mod) = CreatePopupMenu() else {
+                            return false;
+                        };
+                        let pinned = cfg.group_positions.get(key);
+                        append_item(
+                            m_mod,
+                            MID_GROUP_SCREEN_BASE + entry * (MAX_MENU_DISPLAYS + 1),
+                            w!("跟随（所有显示器）"),
+                            pinned.is_none(),
+                        );
+                        for (slot, display) in displays.iter().take(MAX_MENU_DISPLAYS).enumerate() {
+                            append_flags(
+                                m_mod,
+                                checked_flag(pinned.is_some_and(|p| p.device == display.device)),
+                                MID_GROUP_SCREEN_BASE + entry * (MAX_MENU_DISPLAYS + 1) + 1 + slot,
+                                &display_label(slot, display),
+                                keep,
+                            );
+                        }
+                        append_flags(
+                            m_mods,
+                            MENU_ITEM_FLAGS(MF_POPUP.0),
+                            m_mod.0 as usize,
+                            label,
+                            keep,
+                        );
+                    }
+                    append_popup(m_prov, m_mods, w!("模块显示屏"));
+                }
             }
-            append_popup(m_prov,m_screen,w!("显示屏"));
+            append_item(m_prov, MID_ORDER_BASE + i * 2, w!("排序：向前一位"), false);
+            append_item(
+                m_prov,
+                MID_ORDER_BASE + i * 2 + 1,
+                w!("排序：向后一位"),
+                false,
+            );
+            let Ok(m_screen) = CreatePopupMenu() else {
+                return false;
+            };
+            let destination = cfg.provider_positions.get(id.as_str());
+            append_item(
+                m_screen,
+                MID_SCREEN_AUTO_BASE + i,
+                w!("跟随多屏显示设置"),
+                destination.is_none(),
+            );
+            for (slot, display) in displays.iter().take(MAX_MENU_DISPLAYS).enumerate() {
+                append_flags(
+                    m_screen,
+                    checked_flag(destination.is_some_and(|pos| pos.device == display.device)),
+                    MID_SCREEN_BASE + i * MAX_MENU_DISPLAYS + slot,
+                    &display_label(slot, display),
+                    keep,
+                );
+            }
+            append_popup(m_prov, m_screen, w!("显示屏"));
             append_item(m_prov, MID_RESET_POS_BASE + i, w!("恢复默认显示屏"), false);
             let prov_label = format!("{}（{}）", id.display_name(), accs.len());
             append_flags(
@@ -518,7 +709,11 @@ fn build(
                 &prov_label,
                 keep,
             );
-            provider_icon(m_manage,manage_indices.iter().position(|index| *index==i).unwrap() as u32,*id);
+            provider_icon(
+                m_manage,
+                manage_indices.iter().position(|index| *index == i).unwrap() as u32,
+                *id,
+            );
         }
         if manage_indices.is_empty() {
             append_placeholder(m_manage, "（尚未添加供应商）", keep);
@@ -535,17 +730,36 @@ fn build(
                 CredentialKind::OAuth => format!("{}（登录）", id.display_name()),
                 CredentialKind::Cookie => format!("{}（网页登录）", id.display_name()),
                 CredentialKind::ApiKey => id.display_name().to_string(),
+                CredentialKind::Local => format!("{}（本机网关 · 无需凭据）", id.display_name()),
             };
             if id.credential_kind() == CredentialKind::Cookie {
-                let Ok(m_login) = CreatePopupMenu() else { return false; };
-                append_item(m_login, MID_ADD_BASE + i, w!("网页登录（自动保存会话）"), false);
+                let Ok(m_login) = CreatePopupMenu() else {
+                    return false;
+                };
+                append_item(
+                    m_login,
+                    MID_ADD_BASE + i,
+                    w!("网页登录（自动保存会话）"),
+                    false,
+                );
                 append_item(m_login, MID_PASTE_BASE + i, w!("手动粘贴 Cookie…"), false);
-                append_flags(m_add, MENU_ITEM_FLAGS(checked_flag(configured[i]).0 | MF_POPUP.0),
-                    m_login.0 as usize, &label, keep);
+                append_flags(
+                    m_add,
+                    MENU_ITEM_FLAGS(checked_flag(configured[i]).0 | MF_POPUP.0),
+                    m_login.0 as usize,
+                    &label,
+                    keep,
+                );
             } else {
-                append_flags(m_add, checked_flag(configured[i]), MID_ADD_BASE + i, &label, keep);
+                append_flags(
+                    m_add,
+                    checked_flag(configured[i]),
+                    MID_ADD_BASE + i,
+                    &label,
+                    keep,
+                );
             }
-            provider_icon(m_add,i as u32,*id);
+            provider_icon(m_add, i as u32, *id);
         }
         append_popup(root, m_add, w!("添加供应商"));
 
@@ -561,11 +775,47 @@ fn build(
 fn display_label(idx: usize, d: &DisplayInfo) -> String {
     format!(
         "显示器{} · {}x{}{}",
-        d.device.rsplit("DISPLAY").next().and_then(|value| value.parse::<usize>().ok()).unwrap_or(idx+1),
+        d.device
+            .rsplit("DISPLAY")
+            .next()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(idx + 1),
         d.width,
         d.height,
         if d.primary { "（主）" } else { "" }
     )
+}
+
+/// 「模块显示屏」条目枚举（build 与 `map_id` **同一枚举**，保证 id 解码一致）：
+/// Antigravity 账号（≤ `MAX_MENU_ACCOUNTS`，按传入序）× 可见池
+/// （`AGY_QUOTA_GROUPS` 序，跳过 `show_quota_group == false` 的池）→
+/// `(模块键, "账号 · 池名")`。
+fn agy_module_entries(
+    cfg: &Settings,
+    accounts: &[(ProviderId, Vec<AccountInfo>)],
+) -> Vec<(String, String)> {
+    provider_accounts(accounts, ProviderId::Antigravity)
+        .iter()
+        .take(MAX_MENU_ACCOUNTS)
+        .flat_map(|acc| {
+            AGY_QUOTA_GROUPS
+                .iter()
+                .filter(|(gid, _)| cfg.show_quota_group(gid))
+                .map(move |(gid, label)| {
+                    (
+                        crate::config::group_module_key(
+                            &account_key(ProviderId::Antigravity, &acc.id),
+                            gid,
+                        ),
+                        format!(
+                            "{} · {}",
+                            account_item_label(acc),
+                            label.split('（').next().unwrap_or(label)
+                        ),
+                    )
+                })
+        })
+        .collect()
 }
 
 /// 「供应商管理」段的槽位 = **已添加** provider 的 `ALL` 下标（纯函数注入判定，
@@ -608,27 +858,66 @@ fn map_id(
         MID_STYLE_TEXT => MenuCmd::Style(StripStyle::Text),
         id if (MID_DATA_BASE..MID_DATA_BASE + ProviderId::ALL.len() * 3).contains(&id) => {
             let offset = id - MID_DATA_BASE;
-            MenuCmd::DisplayMode(ProviderId::ALL[offset / 3], crate::config::DisplayMode::ALL[offset % 3])
+            MenuCmd::DisplayMode(
+                ProviderId::ALL[offset / 3],
+                crate::config::DisplayMode::ALL[offset % 3],
+            )
+        }
+        id if (MID_GROUP_BASE..MID_GROUP_BASE + AGY_QUOTA_GROUPS.len()).contains(&id) => {
+            let (gid, _) = AGY_QUOTA_GROUPS[id - MID_GROUP_BASE];
+            // 目标状态 = 取反当前勾选态（缺项 = 显示 → 点击即隐藏）。
+            MenuCmd::QuotaGroupDisplay(gid.to_string(), !cfg.show_quota_group(gid))
+        }
+        // 模块显示屏 radio：条目 = 账号×可见池（build 同一枚举），槽 0 = 跟随、
+        // 槽 1.. = 显示器n（越界 → None）。
+        id if (MID_GROUP_SCREEN_BASE
+            ..MID_GROUP_SCREEN_BASE
+                + MAX_MENU_ACCOUNTS * AGY_QUOTA_GROUPS.len() * (MAX_MENU_DISPLAYS + 1))
+            .contains(&id) =>
+        {
+            let stride = MAX_MENU_DISPLAYS + 1;
+            let offset = id - MID_GROUP_SCREEN_BASE;
+            let (entry, slot) = (offset / stride, offset % stride);
+            let entries = agy_module_entries(cfg, accounts);
+            let (key, _) = entries.get(entry)?;
+            let device = if slot == 0 {
+                None
+            } else {
+                displays.get(slot - 1).map(|d| d.device.clone())
+            };
+            MenuCmd::GroupScreen(key.clone(), device)
         }
         id if (MID_PASTE_BASE..MID_PASTE_BASE + ProviderId::ALL.len()).contains(&id) => {
             let provider = ProviderId::ALL[id - MID_PASTE_BASE];
-            if provider.credential_kind() != CredentialKind::Cookie { return None; }
+            if provider.credential_kind() != CredentialKind::Cookie {
+                return None;
+            }
             MenuCmd::PasteCookie(provider)
         }
         MID_RESET_POS_ALL => MenuCmd::ResetPosition(None),
         id if (MID_RESET_POS_BASE..MID_RESET_POS_BASE + ProviderId::ALL.len()).contains(&id) => {
             MenuCmd::ResetPosition(Some(ProviderId::ALL[id - MID_RESET_POS_BASE]))
         }
-        id if (MID_SCREEN_BASE..MID_SCREEN_BASE+ProviderId::ALL.len()*MAX_MENU_DISPLAYS).contains(&id) => {
-            let offset = id-MID_SCREEN_BASE;
-            MenuCmd::ProviderScreen(ProviderId::ALL[offset/MAX_MENU_DISPLAYS],
-                Some(displays.get(offset%MAX_MENU_DISPLAYS)?.device.clone()))
+        id if (MID_SCREEN_BASE..MID_SCREEN_BASE + ProviderId::ALL.len() * MAX_MENU_DISPLAYS)
+            .contains(&id) =>
+        {
+            let offset = id - MID_SCREEN_BASE;
+            MenuCmd::ProviderScreen(
+                ProviderId::ALL[offset / MAX_MENU_DISPLAYS],
+                Some(displays.get(offset % MAX_MENU_DISPLAYS)?.device.clone()),
+            )
         }
-        id if (MID_SCREEN_AUTO_BASE..MID_SCREEN_AUTO_BASE+ProviderId::ALL.len()).contains(&id) =>
-            MenuCmd::ProviderScreen(ProviderId::ALL[id-MID_SCREEN_AUTO_BASE], None),
-        id if (MID_ORDER_BASE..MID_ORDER_BASE+ProviderId::ALL.len()*2).contains(&id) => {
-            let offset = id-MID_ORDER_BASE;
-            MenuCmd::ProviderOrder(ProviderId::ALL[offset/2],if offset%2==0 {-1} else {1})
+        id if (MID_SCREEN_AUTO_BASE..MID_SCREEN_AUTO_BASE + ProviderId::ALL.len())
+            .contains(&id) =>
+        {
+            MenuCmd::ProviderScreen(ProviderId::ALL[id - MID_SCREEN_AUTO_BASE], None)
+        }
+        id if (MID_ORDER_BASE..MID_ORDER_BASE + ProviderId::ALL.len() * 2).contains(&id) => {
+            let offset = id - MID_ORDER_BASE;
+            MenuCmd::ProviderOrder(
+                ProviderId::ALL[offset / 2],
+                if offset.is_multiple_of(2) { -1 } else { 1 },
+            )
         }
         MID_INT30 => MenuCmd::Interval(30),
         MID_INT60 => MenuCmd::Interval(60),
@@ -669,7 +958,14 @@ fn map_id(
             let clicked = displays.get(id - MID_DISP_BASE)?;
             let mut set: Vec<String> = displays
                 .iter()
-                .filter(|d| should_show_on(&cfg.display_devices, &d.device, d.primary, cfg.show_all_monitors))
+                .filter(|d| {
+                    should_show_on(
+                        &cfg.display_devices,
+                        &d.device,
+                        d.primary,
+                        cfg.show_all_monitors,
+                    )
+                })
                 .map(|d| d.device.clone())
                 .collect();
             match set.iter().position(|dev| dev == &clicked.device) {
@@ -695,10 +991,10 @@ fn map_id(
 }
 
 /// 菜单里某 provider 的账号表（无 → 空切片）。
-fn provider_accounts<'a>(
-    accounts: &'a [(ProviderId, Vec<AccountInfo>)],
+fn provider_accounts(
+    accounts: &[(ProviderId, Vec<AccountInfo>)],
     id: ProviderId,
-) -> &'a [AccountInfo] {
+) -> &[AccountInfo] {
     accounts
         .iter()
         .find(|(pid, _)| *pid == id)
@@ -722,12 +1018,19 @@ fn account_slot(
 
 // ---------------------------------------------------------------------------
 #[cfg(test)]
+// 测试里"先 Default 再逐字段赋值"更能直接对应断言意图（与生产构造路径无关）。
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
     use crate::config::{DEFAULT_TEXT_PCT, MAX_TEXT_PCT, MIN_TEXT_PCT};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetMenuState, GetMenuItemCount, GetMenuStringW, GetSubMenu, MF_BYPOSITION,
+        GetMenuItemCount, GetMenuState, GetMenuStringW, GetSubMenu, MF_BYPOSITION,
     };
+
+    /// 测试基线：三个池全都「上游已返回」（菜单文案不带「（上游未返回）」后缀）。
+    fn all_groups() -> Vec<String> {
+        vec!["gemini".into(), "third_party".into(), "gemini4".into()]
+    }
 
     // ---- 真菜单结构回读（build() 建真 HMENU，逐项读文本/勾选/子菜单） ----
 
@@ -771,10 +1074,7 @@ mod tests {
 
     /// 全表「已添加」判定（测试注入：只有列出的下标为 true —— 不读真实 keyring）。
     fn configured_only(ids: &[ProviderId]) -> Vec<bool> {
-        ProviderId::ALL
-            .iter()
-            .map(|p| ids.contains(p))
-            .collect()
+        ProviderId::ALL.iter().map(|p| ids.contains(p)).collect()
     }
 
     /// 真菜单结构自检（用真 HMENU 回读，验证 build 的层级/勾选/文案）：
@@ -785,12 +1085,24 @@ mod tests {
     #[test]
     fn display_content_submenu_roundtrips_provider_and_selected_mode() {
         let mut cfg = Settings::default();
-        cfg.display_modes.insert("mimo".into(), crate::config::DisplayMode::Balance);
-        let configured = ProviderId::ALL.iter().map(|p| *p == ProviderId::Mimo).collect::<Vec<_>>();
+        cfg.display_modes
+            .insert("mimo".into(), crate::config::DisplayMode::Balance);
+        let configured = ProviderId::ALL
+            .iter()
+            .map(|p| *p == ProviderId::Mimo)
+            .collect::<Vec<_>>();
         let mut keep = Vec::new();
         unsafe {
             let root = CreatePopupMenu().unwrap();
-            assert!(build(root, &cfg, &configured, &[], &[], &mut keep));
+            assert!(build(
+                root,
+                &cfg,
+                &configured,
+                &[],
+                &[],
+                &all_groups(),
+                &mut keep
+            ));
             let manage = find_submenu(root, "供应商管理").unwrap();
             let provider = find_submenu(manage, &texts(manage)[0]).unwrap();
             let data = find_submenu(provider, "显示内容").unwrap();
@@ -798,9 +1110,270 @@ mod tests {
             assert!(!item_checked(data, 0) && !item_checked(data, 1) && item_checked(data, 2));
             let _ = DestroyMenu(root);
         }
-        assert_eq!(map_id(MID_DATA_BASE + 1, &cfg, &[], &[]),
-            Some(MenuCmd::DisplayMode(ProviderId::Mimo, crate::config::DisplayMode::Plan)));
-        assert_eq!(map_id(MID_PASTE_BASE, &cfg, &[], &[]), Some(MenuCmd::PasteCookie(ProviderId::Mimo)));
+        assert_eq!(
+            map_id(MID_DATA_BASE + 1, &cfg, &[], &[]),
+            Some(MenuCmd::DisplayMode(
+                ProviderId::Mimo,
+                crate::config::DisplayMode::Plan
+            ))
+        );
+        assert_eq!(
+            map_id(MID_PASTE_BASE, &cfg, &[], &[]),
+            Some(MenuCmd::PasteCookie(ProviderId::Mimo))
+        );
+    }
+
+    /// Antigravity「额度分组」子菜单：三项固定文案、勾选态跟
+    /// `show_quota_group`（缺项 = 只有 gemini 默认显示）；点击映射为取反目标态。
+    #[test]
+    fn antigravity_quota_group_submenu_checks_and_maps() {
+        let mut cfg = Settings::default();
+        cfg.display_quota_groups.insert("third_party".into(), false);
+        let configured = ProviderId::ALL
+            .iter()
+            .map(|p| *p == ProviderId::Antigravity)
+            .collect::<Vec<_>>();
+        let mut keep = Vec::new();
+        unsafe {
+            let root = CreatePopupMenu().unwrap();
+            assert!(build(
+                root,
+                &cfg,
+                &configured,
+                &[],
+                &[],
+                &all_groups(),
+                &mut keep
+            ));
+            let manage = find_submenu(root, "供应商管理").unwrap();
+            let provider = find_submenu(manage, &texts(manage)[0]).unwrap();
+            let groups = find_submenu(provider, "额度分组").expect("AGY 子菜单含额度分组");
+            let labels: Vec<String> = AGY_QUOTA_GROUPS
+                .iter()
+                .map(|(_, l)| l.to_string())
+                .collect();
+            assert_eq!(texts(groups), labels);
+            // gemini 默认显示 ✓；third_party / gemini4 默认不显示
+            assert!(item_checked(groups, 0));
+            assert!(!item_checked(groups, 1));
+            assert!(!item_checked(groups, 2), "Gemini4 池默认关闭");
+            let _ = DestroyMenu(root);
+        }
+        // 点击 → 取反目标态
+        assert_eq!(
+            map_id(MID_GROUP_BASE, &cfg, &[], &[]),
+            Some(MenuCmd::QuotaGroupDisplay("gemini".into(), false)),
+            "当前显示 → 点击即隐藏"
+        );
+        assert_eq!(
+            map_id(MID_GROUP_BASE + 1, &cfg, &[], &[]),
+            Some(MenuCmd::QuotaGroupDisplay("third_party".into(), true)),
+            "当前隐藏 → 点击即显示"
+        );
+        assert_eq!(
+            map_id(MID_GROUP_BASE + 2, &cfg, &[], &[]),
+            Some(MenuCmd::QuotaGroupDisplay("gemini4".into(), true)),
+            "当前隐藏 → 点击即显示"
+        );
+        // 范围外 → None
+        assert_eq!(
+            map_id(MID_GROUP_BASE + AGY_QUOTA_GROUPS.len(), &cfg, &[], &[]),
+            None
+        );
+    }
+
+    /// 上游本轮没返回的池：菜单文案后缀「（上游未返回）」——勾选状态与
+    /// 命令映射都不变（配置照存），只是让用户看出"勾了也看不到"是上游缺数据。
+    #[test]
+    fn antigravity_missing_group_is_labelled_in_menu() {
+        let cfg = Settings::default();
+        let configured = ProviderId::ALL
+            .iter()
+            .map(|p| *p == ProviderId::Antigravity)
+            .collect::<Vec<_>>();
+        // 上游只回了 gemini + third_party（Gemini4 Argon 未返回）
+        let live = vec!["gemini".to_string(), "third_party".to_string()];
+        let mut keep = Vec::new();
+        unsafe {
+            let root = CreatePopupMenu().unwrap();
+            assert!(build(root, &cfg, &configured, &[], &[], &live, &mut keep));
+            let manage = find_submenu(root, "供应商管理").unwrap();
+            let provider = find_submenu(manage, &texts(manage)[0]).unwrap();
+            let groups = find_submenu(provider, "额度分组").expect("AGY 子菜单含额度分组");
+            let labels = texts(groups);
+            assert!(labels[0].contains("Gemini 模型") && !labels[0].contains("上游未返回"));
+            assert!(labels[1].contains("第三方模型") && !labels[1].contains("上游未返回"));
+            assert!(
+                labels[2].contains("Gemini4") && labels[2].contains("上游未返回"),
+                "没数据的池要标出来，实际 = {}",
+                labels[2]
+            );
+            // 勾选态与可点性不受影响：gemini4 默认隐藏 → 未勾
+            assert!(!item_checked(groups, 2), "Gemini4 默认不显示");
+            let _ = DestroyMenu(root);
+        }
+        assert_eq!(
+            map_id(MID_GROUP_BASE + 2, &cfg, &[], &[]),
+            Some(MenuCmd::QuotaGroupDisplay("gemini4".into(), true)),
+            "上游没返回时开关仍可点（配置照存，等上游恢复即生效）"
+        );
+    }
+
+    /// Antigravity「模块显示屏」子菜单：每个（账号×**可见**池）一个条目
+    /// （隐藏池不列）；radio = 跟随（所有显示器）/ 显示器n；map_id 按
+    /// build 同一枚举解码回 GroupScreen 命令。
+    #[test]
+    fn antigravity_module_screen_submenu_lists_accounts_and_maps() {
+        let mut cfg = Settings::default();
+        // 显式关闭第三方池 + 打开 Gemini4（默认只剩 Gemini，这里要测
+        // 「2 个可见池」的枚举结构，所以把第二个池显式打开）。
+        cfg.display_quota_groups.insert("third_party".into(), false);
+        cfg.display_quota_groups.insert("gemini4".into(), true);
+        cfg.group_positions.insert(
+            "antigravity:acc-1#gemini".into(),
+            crate::config::ProviderPosition {
+                device: "\\\\.\\DISPLAY2".into(),
+                x_fraction: 0.0,
+            },
+        );
+        let configured = ProviderId::ALL
+            .iter()
+            .map(|p| *p == ProviderId::Antigravity)
+            .collect::<Vec<_>>();
+        let accounts = vec![(
+            ProviderId::Antigravity,
+            vec![
+                AccountInfo {
+                    id: "acc-1".into(),
+                    email: Some("ye267@gmail.com".into()),
+                    active: false,
+                },
+                AccountInfo {
+                    id: "acc-2".into(),
+                    email: Some("sk010@gmail.com".into()),
+                    active: false,
+                },
+            ],
+        )];
+        let displays = vec![
+            DisplayInfo {
+                device: "\\\\.\\DISPLAY1".into(),
+                primary: true,
+                width: 1920,
+                height: 1080,
+            },
+            DisplayInfo {
+                device: "\\\\.\\DISPLAY2".into(),
+                primary: false,
+                width: 2560,
+                height: 1440,
+            },
+        ];
+        let mut keep = Vec::new();
+        unsafe {
+            let root = CreatePopupMenu().unwrap();
+            assert!(build(
+                root,
+                &cfg,
+                &configured,
+                &accounts,
+                &displays,
+                &all_groups(),
+                &mut keep
+            ));
+            let manage = find_submenu(root, "供应商管理").unwrap();
+            let provider = find_submenu(manage, &texts(manage)[0]).unwrap();
+            let mods = find_submenu(provider, "模块显示屏").expect("AGY 子菜单含模块显示屏");
+            // 2 账号 × 2 可见池（third_party 隐藏）= 4 条目，隐藏池不出现
+            assert_eq!(
+                texts(mods),
+                vec![
+                    "ye267@gmail.com · Gemini 模型",
+                    "ye267@gmail.com · Gemini4 模型",
+                    "sk010@gmail.com · Gemini 模型",
+                    "sk010@gmail.com · Gemini4 模型",
+                ]
+            );
+            // acc-1·gemini 已钉 DISPLAY2 → 「显示器2」勾选、跟随未勾
+            let m1 = submenu(mods, 0).unwrap();
+            assert!(!item_checked(m1, 0), "跟随未勾");
+            assert!(!item_checked(m1, 1), "显示器1 未勾");
+            assert!(item_checked(m1, 2), "显示器2 已钉 → 勾");
+            // acc-1·gemini4 未钉 → 跟随勾选
+            let m2 = submenu(mods, 1).unwrap();
+            assert!(item_checked(m2, 0));
+            let _ = DestroyMenu(root);
+        }
+        // map_id 解码（条目 = 账号×可见池枚举序，槽 0 = 跟随、槽 1.. = 显示器n）
+        assert_eq!(
+            map_id(MID_GROUP_SCREEN_BASE, &cfg, &accounts, &displays),
+            Some(MenuCmd::GroupScreen(
+                "antigravity:acc-1#gemini".into(),
+                None
+            ))
+        );
+        assert_eq!(
+            map_id(MID_GROUP_SCREEN_BASE + 2, &cfg, &accounts, &displays),
+            Some(MenuCmd::GroupScreen(
+                "antigravity:acc-1#gemini".into(),
+                Some("\\\\.\\DISPLAY2".into())
+            ))
+        );
+        // 条目 1 = acc-1·gemini4（third_party 被跳过）
+        assert_eq!(
+            map_id(
+                MID_GROUP_SCREEN_BASE + (MAX_MENU_DISPLAYS + 1) + 1,
+                &cfg,
+                &accounts,
+                &displays
+            ),
+            Some(MenuCmd::GroupScreen(
+                "antigravity:acc-1#gemini4".into(),
+                Some("\\\\.\\DISPLAY1".into())
+            ))
+        );
+        // 条目 2 = acc-2·gemini（换账号）
+        assert_eq!(
+            map_id(
+                MID_GROUP_SCREEN_BASE + 2 * (MAX_MENU_DISPLAYS + 1),
+                &cfg,
+                &accounts,
+                &displays
+            ),
+            Some(MenuCmd::GroupScreen(
+                "antigravity:acc-2#gemini".into(),
+                None
+            ))
+        );
+        // 无账号 → 条目不存在 → None
+        assert_eq!(map_id(MID_GROUP_SCREEN_BASE, &cfg, &[], &displays), None);
+    }
+
+    /// 非 Antigravity provider 不出现「额度分组」子菜单。
+    #[test]
+    fn non_antigravity_providers_have_no_quota_group_submenu() {
+        let cfg = Settings::default();
+        let configured = ProviderId::ALL
+            .iter()
+            .map(|p| *p == ProviderId::Mimo)
+            .collect::<Vec<_>>();
+        let mut keep = Vec::new();
+        unsafe {
+            let root = CreatePopupMenu().unwrap();
+            assert!(build(
+                root,
+                &cfg,
+                &configured,
+                &[],
+                &[],
+                &all_groups(),
+                &mut keep
+            ));
+            let manage = find_submenu(root, "供应商管理").unwrap();
+            let provider = find_submenu(manage, &texts(manage)[0]).unwrap();
+            assert!(find_submenu(provider, "额度分组").is_none());
+            let _ = DestroyMenu(root);
+        }
     }
 
     #[test]
@@ -836,7 +1409,15 @@ mod tests {
         let root = unsafe { CreatePopupMenu() }.expect("root 菜单");
         let mut keep: Vec<Vec<u16>> = Vec::new();
         assert!(
-            build(root, &cfg, &configured, &accounts, &[], &mut keep),
+            build(
+                root,
+                &cfg,
+                &configured,
+                &accounts,
+                &[],
+                &all_groups(),
+                &mut keep
+            ),
             "菜单构建成功"
         );
 
@@ -849,7 +1430,10 @@ mod tests {
             ProviderId::ALL.len() as i32,
             "添加供应商恒列全部 provider"
         );
-        assert!(texts(add).iter().any(|t| t.contains("Codex")), "含 Codex 登录项");
+        assert!(
+            texts(add).iter().any(|t| t.contains("Codex")),
+            "含 Codex 登录项"
+        );
         assert!(
             texts(add).iter().any(|t| t.contains("登录")),
             "OAuth 类文案标注（登录）"
@@ -857,8 +1441,14 @@ mod tests {
         // 供应商管理 = 注入的两家（顺序 = ALL 序：Mimo 在前）
         let manage_texts = texts(manage);
         assert_eq!(manage_texts.len(), 2, "只列已添加的：{manage_texts:?}");
-        assert!(manage_texts[0].starts_with("小米 MiMo（2）"), "{manage_texts:?}");
-        assert!(manage_texts[1].starts_with("DeepSeek（1）"), "{manage_texts:?}");
+        assert!(
+            manage_texts[0].starts_with("小米 MiMo（2）"),
+            "{manage_texts:?}"
+        );
+        assert!(
+            manage_texts[1].starts_with("DeepSeek（1）"),
+            "{manage_texts:?}"
+        );
 
         // Mimo 子菜单：总开关 + 两个账号勾选 + 添加账号 + 移除账号（子菜单）
         let mimo = find_submenu(manage, &manage_texts[0]).expect("Mimo 子菜单");
@@ -894,7 +1484,15 @@ mod tests {
         let cfg = Settings::default();
         let root = unsafe { CreatePopupMenu() }.expect("root 菜单");
         let mut keep: Vec<Vec<u16>> = Vec::new();
-        assert!(build(root, &cfg, &configured_only(&[]), &[], &[], &mut keep));
+        assert!(build(
+            root,
+            &cfg,
+            &configured_only(&[]),
+            &[],
+            &[],
+            &all_groups(),
+            &mut keep
+        ));
         let manage = find_submenu(root, "供应商管理").expect("有「供应商管理」子菜单");
         assert_eq!(texts(manage), vec!["（尚未添加供应商）".to_string()]);
         let add = find_submenu(root, "添加供应商").expect("有「添加供应商」子菜单");
@@ -933,6 +1531,7 @@ mod tests {
             &configured_only(&[]),
             &[],
             &displays,
+            &all_groups(),
             &mut keep
         ));
         let mon = find_submenu(root, "多屏显示").expect("多屏子菜单");
@@ -973,13 +1572,7 @@ mod tests {
     /// 各组菜单 id 区段互不重叠（radio/勾选连续区段之间、与四段 provider 基址之间）。
     #[test]
     fn menu_id_ranges_do_not_overlap() {
-        let singles = [
-            MID_TOGGLE,
-            MID_REFRESH,
-            MID_NOTIFY,
-            MID_AUTOSTART,
-            MID_EXIT,
-        ];
+        let singles = [MID_TOGGLE, MID_REFRESH, MID_NOTIFY, MID_AUTOSTART, MID_EXIT];
         let n = ProviderId::ALL.len();
         // (起, 止) 闭区间
         let ranges: [(usize, usize); 10] = [
@@ -1108,8 +1701,16 @@ mod tests {
     fn account_slot_toggle_recomputes_display_list() {
         let mut cfg = Settings::default();
         // 已添加（配置账号）的 DeepSeek：两个账号
-        cfg.add_account(ProviderId::DeepSeek, "主号", "provider/deepseek/api-key/a".into());
-        cfg.add_account(ProviderId::DeepSeek, "备用", "provider/deepseek/api-key/b".into());
+        cfg.add_account(
+            ProviderId::DeepSeek,
+            "主号",
+            "provider/deepseek/api-key/a".into(),
+        );
+        cfg.add_account(
+            ProviderId::DeepSeek,
+            "备用",
+            "provider/deepseek/api-key/b".into(),
+        );
         let accs = crate::accounts::list(&cfg, ProviderId::DeepSeek);
         assert_eq!(accs.len(), 2);
         let view = vec![(ProviderId::DeepSeek, accs.clone())];
@@ -1144,7 +1745,12 @@ mod tests {
             .position(|p| *p == ProviderId::Mimo)
             .unwrap();
         assert_eq!(
-            map_id(MID_ACC_BASE + mimo_idx * MAX_MENU_ACCOUNTS, &cfg, &view, &[]),
+            map_id(
+                MID_ACC_BASE + mimo_idx * MAX_MENU_ACCOUNTS,
+                &cfg,
+                &view,
+                &[]
+            ),
             None,
             "未添加的 provider 不出槽位"
         );
@@ -1154,8 +1760,16 @@ mod tests {
     #[test]
     fn remove_account_slot_maps_to_account_id() {
         let mut cfg = Settings::default();
-        cfg.add_account(ProviderId::OpenRouter, "主号", "provider/openrouter/api-key/a".into());
-        cfg.add_account(ProviderId::OpenRouter, "备用", "provider/openrouter/api-key/b".into());
+        cfg.add_account(
+            ProviderId::OpenRouter,
+            "主号",
+            "provider/openrouter/api-key/a".into(),
+        );
+        cfg.add_account(
+            ProviderId::OpenRouter,
+            "备用",
+            "provider/openrouter/api-key/b".into(),
+        );
         let accs = crate::accounts::list(&cfg, ProviderId::OpenRouter);
         let view = vec![(ProviderId::OpenRouter, accs.clone())];
         let idx = ProviderId::ALL
@@ -1165,11 +1779,17 @@ mod tests {
         let base = MID_DEL_BASE + idx * MAX_MENU_ACCOUNTS;
         assert_eq!(
             map_id(base, &cfg, &view, &[]),
-            Some(MenuCmd::RemoveAccount(ProviderId::OpenRouter, accs[0].id.clone()))
+            Some(MenuCmd::RemoveAccount(
+                ProviderId::OpenRouter,
+                accs[0].id.clone()
+            ))
         );
         assert_eq!(
             map_id(base + 1, &cfg, &view, &[]),
-            Some(MenuCmd::RemoveAccount(ProviderId::OpenRouter, accs[1].id.clone()))
+            Some(MenuCmd::RemoveAccount(
+                ProviderId::OpenRouter,
+                accs[1].id.clone()
+            ))
         );
         assert_eq!(map_id(base + 2, &cfg, &view, &[]), None, "越界 → None");
     }

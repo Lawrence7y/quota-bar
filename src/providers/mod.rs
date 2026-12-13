@@ -12,10 +12,12 @@ pub mod command_code;
 pub mod deepseek;
 pub mod glm;
 pub mod kimi_code;
+pub mod magpie;
 pub mod mimo;
 pub mod opencode_go;
 pub mod openrouter;
 pub mod stepfun;
+pub mod workbuddy;
 pub mod zhipu;
 
 use std::time::Duration;
@@ -90,17 +92,15 @@ impl AccountProvider {
 
 /// API key 解析：keyring `secret_ref` 优先，环境变量兜底（dsh 同款变量名）。
 pub fn resolve_api_key(settings: &Settings, id: ProviderId) -> Option<String> {
-    if let Some(r) = settings.secret_ref(id) {
-        if let Some(v) = secrets::get_opt(r) {
+    if let Some(r) = settings.secret_ref(id)
+        && let Some(v) = secrets::get_opt(r) {
             return Some(v);
         }
-    }
     for name in id.env_key_names() {
-        if let Ok(v) = std::env::var(name) {
-            if !v.trim().is_empty() {
+        if let Ok(v) = std::env::var(name)
+            && !v.trim().is_empty() {
                 return Some(v);
             }
-        }
     }
     None
 }
@@ -116,11 +116,10 @@ pub fn resolve_cookie(id: ProviderId, env_names: &[&str]) -> Option<String> {
         return Some(v);
     }
     for name in env_names {
-        if let Ok(v) = std::env::var(name) {
-            if !v.trim().is_empty() {
+        if let Ok(v) = std::env::var(name)
+            && !v.trim().is_empty() {
                 return Some(v);
             }
-        }
     }
     None
 }
@@ -175,7 +174,8 @@ pub struct AccountCredential {
 /// 3. 仍没有 → **环境变量**单账号（`id = "env"`），保持"免配置兜底"的旧行为；
 /// 4. OAuth 类恒空（账号在 `oauth` 存储里）。
 pub fn credentials(settings: &Settings, id: ProviderId) -> Vec<AccountCredential> {
-    if id.uses_oauth_accounts() {
+    if id.uses_oauth_accounts() || id.credential_kind() == crate::model::CredentialKind::Local {
+        // OAuth 类恒空（账号在 `oauth` 存储里）；本机网关无需凭据（账号在上游）。
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -191,8 +191,8 @@ pub fn credentials(settings: &Settings, id: ProviderId) -> Vec<AccountCredential
             cookie: if cookie_kind { Some(value) } else { None },
         });
     }
-    if out.is_empty() && cookie_kind {
-        if let Some(v) = legacy_cookie_value(id) {
+    if out.is_empty() && cookie_kind
+        && let Some(v) = legacy_cookie_value(id) {
             out.push(AccountCredential {
                 id: legacy_cookie_account_id(id),
                 label: None,
@@ -201,7 +201,6 @@ pub fn credentials(settings: &Settings, id: ProviderId) -> Vec<AccountCredential
                 cookie: Some(v),
             });
         }
-    }
     if out.is_empty() {
         // 环境变量兜底（与 is_configured 同源）：cookie 类优先平台 Cookie 变量。
         if cookie_kind {
@@ -252,6 +251,11 @@ pub fn env_api_key(settings: &Settings, id: ProviderId) -> Option<String> {
 /// [`display_list`] 门控条/面板/托盘实际显示的行——**没添加过的 provider 既不
 /// 进设置列表也不上条**（不再出"未配置"错误芯片）。
 pub fn is_configured(settings: &Settings, id: ProviderId) -> bool {
+    if id.credential_kind() == crate::model::CredentialKind::Local {
+        // 本机网关（magpie）：无需凭据 —— "已添加" 就是"已启用"（菜单「添加供应商」
+        // 点它即启用；没启用时既不进管理列表也不上条）。
+        return settings.is_enabled(id);
+    }
     if id.uses_oauth_accounts() {
         return !crate::oauth::list_accounts(id).is_empty();
     }
@@ -312,15 +316,22 @@ pub fn registry(settings: &Settings) -> Vec<Box<dyn QuotaProvider>> {
             }
             continue;
         }
+        if id.credential_kind() == crate::model::CredentialKind::Local {
+            // 本机网关（magpie）：无需凭据，一个实例在 `fetch_multi` 里逐账号出行。
+            list.push(Box::new(magpie::MagpieProvider::new(
+                settings.magpie_base_url(),
+            )));
+            continue;
+        }
         let creds = credentials(settings, id);
         if creds.is_empty() {
             // 未配置：保留一条原因行（`no-key` / `no-cookie`），显示层不会看到。
-            list.push(build_single(id, None, None, None));
+            list.push(build_single(settings, id, None, None, None));
             continue;
         }
         for cred in creds {
             let secret_ref = (!cred.secret_ref.is_empty()).then_some(cred.secret_ref.as_str());
-            let inner = build_single(id, cred.api_key, cred.cookie, secret_ref);
+            let inner = build_single(settings, id, cred.api_key, cred.cookie, secret_ref);
             list.push(Box::new(AccountProvider::wrap(inner, cred.id, cred.label)));
         }
     }
@@ -328,8 +339,10 @@ pub fn registry(settings: &Settings) -> Vec<Box<dyn QuotaProvider>> {
 }
 
 /// 单账号 provider 构造（凭据已解析；`None` = 未配置）。
-/// `cookie_ref` = 该账号的 keyring 引用（会话类 provider 续期后写回用）。
+/// `cookie_ref` = 该账号的 keyring 引用（会话类 provider 续期后写回用）；
+/// `settings` 只用于**自建网关地址**这类非凭据配置（`workbuddy`）。
 fn build_single(
+    settings: &Settings,
     id: ProviderId,
     api_key: Option<String>,
     cookie: Option<String>,
@@ -354,6 +367,11 @@ fn build_single(
         ProviderId::Claude | ProviderId::Grok => {
             Box::new(PlaceholderProvider { id })
         }
+        // 自建网关：面板 api_key + 网关地址（配置项，缺省走内置默认）。
+        ProviderId::WorkBuddy => Box::new(workbuddy::WorkBuddyProvider::new(
+            api_key,
+            settings.workbuddy_base_url(),
+        )),
         // StepFun 的凭据是会话 cookie（API key 查不了额度）。
         ProviderId::StepFun => Box::new(stepfun::StepFunProvider::new(
             cookie,
@@ -361,6 +379,8 @@ fn build_single(
         )),
         // OAuth 类不走这里（registry 上游已分流）。
         ProviderId::Antigravity | ProviderId::Codex => Box::new(PlaceholderProvider { id }),
+        // 本机网关不走这里（registry 上游已分流）。
+        ProviderId::Magpie => Box::new(PlaceholderProvider { id }),
     }
 }
 
@@ -383,6 +403,15 @@ impl QuotaProvider for PlaceholderProvider {
 /// 每家走 `fetch_multi`（多账号 provider 逐账号多行，普通 provider 默认单行），
 /// 行序 = 构建序 × 各家 Vec 序；worker panic → 占位错误行（row_key 留空，
 /// 存储侧按归一 key 归并）；某家返回空 Vec → 补一条 `empty` 错误行防"整行消失"。
+///
+/// **panic 兜底不依赖 panic 策略**：worker 内部先 `catch_unwind`，即使将来
+/// 有人把 release 的 `panic` 改回 `abort`，provider 的 panic 也只影响自己那一行
+/// （abort 下 catch_unwind 会失效，但此时的 join 兜底同样失效 —— 两处都写着，
+/// 是为了让"哪一层在兜"永远明确）。
+///
+/// 线程模型故意保持"每 provider 一个瞬态线程"：provider 是固定枚举（上界 15 家）
+/// × 每轮一次，线程数有上界；固定线程池反而会把某家 20s 超时的代价串行化到同池
+/// 的其他家身上（尾延迟变差）。
 pub fn run(providers: Vec<Box<dyn QuotaProvider>>) -> Vec<ProviderSnapshot> {
     let base = make_agent();
     let jobs: Vec<_> = providers
@@ -390,21 +419,31 @@ pub fn run(providers: Vec<Box<dyn QuotaProvider>>) -> Vec<ProviderSnapshot> {
         .map(|p| {
             let id = p.id();
             let agent = base.clone();
-            (id, std::thread::spawn(move || p.fetch_multi(&agent)))
+            (
+                id,
+                std::thread::spawn(move || {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        p.fetch_multi(&agent)
+                    }))
+                }),
+            )
         })
         .collect();
     // join 顺序 = 构建顺序，保证 rows 顺序稳定。
     let mut rows: Vec<ProviderSnapshot> = Vec::new();
     for (id, handle) in jobs {
-        match handle.join() {
-            Ok(mut batch) => {
-                if batch.is_empty() {
-                    batch.push(ProviderSnapshot::error(id, "empty", "无结果"));
-                }
-                rows.extend(batch);
+        let mut batch = match handle.join() {
+            Ok(Ok(batch)) => batch,
+            // provider 内部 panic（catch_unwind 兜住）或线程自身 panic。
+            Ok(Err(_)) | Err(_) => {
+                rows.push(ProviderSnapshot::error(id, "panic", "抓取线程异常"));
+                continue;
             }
-            Err(_) => rows.push(ProviderSnapshot::error(id, "panic", "抓取线程异常")),
+        };
+        if batch.is_empty() {
+            batch.push(ProviderSnapshot::error(id, "empty", "无结果"));
         }
+        rows.extend(batch);
     }
     rows
 }
@@ -427,6 +466,19 @@ mod tests {
         assert_eq!(providers[0].id(), ProviderId::Mimo);
         assert_eq!(providers[1].id(), ProviderId::OpenCodeGo);
         assert_eq!(providers[2].id(), ProviderId::Antigravity);
+    }
+
+    /// 本机网关（magpie）：无需凭据 —— "已添加" = 已启用；凭据表恒空
+    /// （账号在上游网关里，不在本机 keyring）。
+    #[test]
+    fn local_gateway_is_configured_only_when_enabled() {
+        let mut s = Settings::default();
+        assert!(!s.is_enabled(ProviderId::Magpie), "默认不启用");
+        assert!(!is_configured(&s, ProviderId::Magpie), "没启用 = 没添加");
+        assert!(credentials(&s, ProviderId::Magpie).is_empty());
+        s.set_enabled(ProviderId::Magpie, true);
+        assert!(is_configured(&s, ProviderId::Magpie));
+        assert!(credentials(&s, ProviderId::Magpie).is_empty());
     }
 
     #[test]

@@ -162,8 +162,8 @@ pub(crate) fn hashed_account_id(label: Option<&str>, refresh_token: Option<&str>
 /// 3. 都不认（损坏 JSON / 非对象 / 缺关键字段）→ 空表（绝不 panic，下次写入覆盖）。
 fn migrate(json: &str) -> AccountsFile {
     // 旧格式判定在前：新格式 JSON 没有根级 access token，GoogleSession 必解析失败，不会误判。
-    if let Ok(session) = serde_json::from_str::<GoogleSession>(json) {
-        if !session.access_token.is_empty() {
+    if let Ok(session) = serde_json::from_str::<GoogleSession>(json)
+        && !session.access_token.is_empty() {
             let value = serde_json::to_value(&session).unwrap_or(Value::Null);
             let id = antigravity::GoogleKind.account_id(&value);
             return AccountsFile {
@@ -175,7 +175,6 @@ fn migrate(json: &str) -> AccountsFile {
                 }],
             };
         }
-    }
     match serde_json::from_str::<AccountsFile>(json) {
         Ok(mut file) => {
             file.repair();

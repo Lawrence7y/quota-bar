@@ -46,7 +46,7 @@ pub fn env_fallback(id: ProviderId) -> Option<String> {
         _ => &[],
     };
     names
-        .into_iter()
+        .iter()
         .find_map(|name| std::env::var(name).ok().filter(|v| !v.trim().is_empty()))
 }
 

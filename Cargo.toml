@@ -1,7 +1,9 @@
 [package]
 name = "quota-bar"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
+# 代码用了 let-chains（`if let Some(x) = .. && cond`），edition 2024 下需 1.88+。
+rust-version = "1.88"
 description = "轻量级 Windows 任务栏 AI 套餐额度显示条（Rust / 原生 Win32）"
 license = "MIT"
 
@@ -37,4 +39,7 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
-panic = "abort"
+# 不要改成 "abort"：wndproc 与抓取线程的 panic 必须能被 catch_unwind / join 兜住。
+# abort 会让「某一家 provider 解析出错」直接带走整条任务栏（无日志、无自愈）。
+# 代价是保留 unwind 表：实测单文件 2.35 MB → 3.06 MB（+0.7 MB，静态 CRT 不变）。
+panic = "unwind"

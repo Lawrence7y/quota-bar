@@ -11,7 +11,7 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value};
 
-use crate::model::{Money, MoneyUnit, ProviderId, ProviderSnapshot, UsageWindow, WindowSlot};
+use crate::model::{Money, MoneyUnit, ProviderId, ProviderSnapshot, QuotaGroup, UsageWindow, WindowSlot};
 use crate::providers::mimo::{clamp_pct, js_round, now_ms, parse_iso8601, secs_until};
 use crate::providers::QuotaProvider;
 
@@ -168,29 +168,36 @@ fn read_reset_at(v: &Value) -> Option<i64> {
         "nextResetTime",
         "next_reset_time",
     ] {
-        if let Some(x) = obj.get(k).filter(|x| !x.is_null()) {
-            if let Some(sec) = parse_reset_at(x) {
+        if let Some(x) = obj.get(k).filter(|x| !x.is_null())
+            && let Some(sec) = parse_reset_at(x) {
                 return Some(sec);
             }
-        }
     }
     None
 }
 
 /// `5\s*[- ]?hour` 正则的手写匹配（无 regex 依赖）。
+///
+/// **数字左侧必须是边界**：上游 weekly bucket 的 description 会写
+/// "it will fully refresh in 1 day, 15 hours" / "… 25 hours"，裸子串匹配
+/// 会把 `15 hours`、`25 hours` 里的 `5 hours` 认成 5 小时窗口 —— 实测
+/// （2026-11-12）某账号的 Gemini 周额度（剩余 94.3%）因此被归成 5 小时窗口，
+/// 周槽整根丢失、5h/周数值串号。数字或字母紧贴 `5` 都不算匹配。
 fn contains_5hour(t: &str) -> bool {
     let b = t.as_bytes();
     let mut i = 0;
     while i + 1 < b.len() {
         if b[i] == b'5' {
+            // 左边界：前一个字符不能是数字/字母（`15` / `x5` 不算）。
+            let left_ok = i == 0 || !b[i - 1].is_ascii_alphanumeric();
             let mut j = i + 1;
             while j < b.len() && (b[j] as char).is_ascii_whitespace() {
                 j += 1;
             }
-            if j < b.len() && (b[j] == b'-' || b[j] == b' ') {
+            if left_ok && j < b.len() && (b[j] == b'-' || b[j] == b' ') {
                 j += 1;
             }
-            if t[j.min(t.len())..].starts_with("hour") {
+            if left_ok && t[j.min(t.len())..].starts_with("hour") {
                 return true;
             }
         }
@@ -221,44 +228,81 @@ fn contains_30day(t: &str) -> bool {
     false
 }
 
-/// dsh `quotaWindowKind`（:591-598）：label 正则 → session/weekly/other。
+/// 窗口周期归类：`session`（5小时）/ `weekly` / `other`（月）。
+///
+/// **判据优先级：结构化字段 → 自然语言**。上游 summary 的 bucket 同时带
+/// `bucketId`（`gemini-weekly` / `3p-5h`）与 `window`（`weekly` / `5h`），
+/// 这两个才是权威；`displayName` / `description` 是给人看的句子，掺进来会
+/// 制造误判（`description` 里的 "refresh in 1 day, 15 hours" 曾把周额度
+/// 判成 5 小时窗口 —— 见 `contains_5hour` 的注释）。
+///
+/// 实现按**分字段优先级**而不是拼接成一个大字符串：否则 description 里
+/// 的 "week" 会抢在 bucketId 的 `5h` 前面，同样串槽。
 fn quota_window_kind(labels: &[Option<&str>]) -> Kind {
+    // 1) bucketId / window 这类结构化字段：先用最明确的判据定生死。
+    for label in labels.iter().flatten() {
+        let text = label.to_lowercase();
+        if text.contains("5h") || contains_5hour(&text) || text.contains("session") {
+            return Kind::Session;
+        }
+        if text.contains("week") {
+            return Kind::Weekly;
+        }
+        if text.contains("month") || contains_30day(&text) {
+            return Kind::Other;
+        }
+    }
+    // 2) 没有任何字段能定论：按 dsh 原逻辑兜底（rolling 算 5 小时）。
     let text = labels
         .iter()
         .flatten()
         .map(|s| s.to_lowercase())
         .collect::<Vec<_>>()
         .join(" ");
-    if contains_5hour(&text)
-        || text.contains("5h")
-        || text.contains("session")
-        || text.contains("rolling")
-    {
+    if text.contains("rolling") {
         Kind::Session
-    } else if text.contains("week") {
-        Kind::Weekly
-    } else if text.contains("month") || contains_30day(&text) {
-        Kind::Other
     } else {
         Kind::Other
     }
 }
 
-/// dsh `quotaScope`（:600-608）：gemini → `Gemini`；claude|gpt|openai →
-/// `Claude + GPT`；其他保留原文。空/非字符串 → None。
+/// dsh `quotaScope`（:600-608）的**池化**版本：把组/模型标签归一到稳定池 id
+/// （`ProviderSnapshot.groups` 的键、配置 `display_quota_groups` 的开关键）：
+/// - Gemini 4（Argon）：`gemini 4` / `gemini4` / `gemini-4` / `gemini_4` /
+///   `argon` 任一命中 → `"gemini4"`（须在普通 gemini 之前判，否则被吞掉）；
+/// - 其余含 `gemini` → `"gemini"`；
+/// - `claude` | `gpt` | `openai` → `"third_party"`（上游 "Claude and GPT models"）；
+/// - 其他保留原文（trim）。空/非字符串 → None。
 fn quota_scope(value: &Value) -> Option<String> {
     let raw = value.as_str()?.trim();
     if raw.is_empty() {
         return None;
     }
     let text = raw.to_lowercase();
+    if ["gemini 4", "gemini4", "gemini-4", "gemini_4", "argon"]
+        .iter()
+        .any(|m| text.contains(m))
+    {
+        return Some("gemini4".to_string());
+    }
     if text.contains("gemini") {
-        return Some("Gemini".to_string());
+        return Some("gemini".to_string());
     }
     if text.contains("claude") || text.contains("gpt") || text.contains("openai") {
-        return Some("Claude + GPT".to_string());
+        return Some("third_party".to_string());
     }
     Some(raw.to_string())
+}
+
+/// 池 id → 展示名（面板 level 行 / 菜单项用）。
+pub(crate) fn group_label(id: &str) -> String {
+    match id {
+        "gemini" => "Gemini 模型".to_string(),
+        "third_party" => "第三方模型".to_string(),
+        "gemini4" => "Gemini4 模型".to_string(),
+        "default" => "模型额度".to_string(),
+        other => other.to_string(),
+    }
 }
 
 /// dsh `quotaWindow`（:611-627）：剩余比例 → 已用百分比，带 reset/scope/kind。
@@ -435,8 +479,7 @@ pub(crate) fn parse_model_quotas(payload: &Value) -> Vec<AgyWindow> {
 
 /// dsh `projectProviderUsage`（routes.ts :109-136）的窗口投影：
 /// session→5小时、weekly→周、other→月，**同槽取 usedPercent 最高**。
-pub(crate) fn project(windows: &[AgyWindow]) -> (Option<UsageWindow>, Option<UsageWindow>, Option<UsageWindow>) {
-    let now = now_ms();
+pub(crate) fn project(windows: &[AgyWindow]) -> (Option<UsageWindow>, Option<UsageWindow>, Option<UsageWindow>) {    let now = now_ms();
     let mut out: [Option<UsageWindow>; 3] = [None, None, None];
     for w in windows {
         let idx = match w.kind.slot() {
@@ -462,6 +505,36 @@ pub(crate) fn project(windows: &[AgyWindow]) -> (Option<UsageWindow>, Option<Usa
         }
     }
     (out[0].take(), out[1].take(), out[2].take())
+}
+
+/// 窗口列表按池（scope）分组 → 组内同槽投影（取已用最高），产出
+/// [`QuotaGroup`] 列表。顺序：`gemini` → `third_party` → `gemini4` →
+/// 其他池按**首现序**（显示顺序稳定）；无 scope 的窗口归入 `default` 池。
+pub(crate) fn group_windows(windows: &[AgyWindow]) -> Vec<QuotaGroup> {
+    const KNOWN: [&str; 3] = ["gemini", "third_party", "gemini4"];
+    let mut pools: Vec<(String, Vec<AgyWindow>)> = Vec::new();
+    for w in windows {
+        let key = w.scope.clone().unwrap_or_else(|| "default".to_string());
+        match pools.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, bucket)) => bucket.push(w.clone()),
+            None => pools.push((key, vec![w.clone()])),
+        }
+    }
+    // 已知池排前（固定序），未知池保持首现序（sort_by_key 稳定）。
+    pools.sort_by_key(|(k, _)| KNOWN.iter().position(|x| x == k).unwrap_or(KNOWN.len()));
+    pools
+        .into_iter()
+        .map(|(id, bucket)| {
+            let (rolling, weekly, monthly) = project(&bucket);
+            QuotaGroup {
+                label: group_label(&id),
+                id,
+                rolling,
+                weekly,
+                monthly,
+            }
+        })
+        .collect()
 }
 
 /// Google 整账号停用（TOS）识别（dsh `isAntigravityTermsDisabled` 正则的手写版）。
@@ -612,7 +685,9 @@ fn project_from_session() -> String {
         .unwrap_or_default()
 }
 
-/// 把一轮成功响应装进 snapshot（窗口投影 + credits 嗅探）。
+/// 把一轮成功响应装进 snapshot：跨池顶层投影 + **按池分组** + credits 嗅探。
+/// 顶层三窗口 = 全部池同槽取最高（告警/托盘摘要沿用"最紧张"语义）；
+/// `groups` 供显示层逐池展开（条/面板），过滤见 `poll::filter_quota_groups`。
 fn fill_snapshot(snap: &mut ProviderSnapshot, windows: Vec<AgyWindow>, payload: &Value) -> bool {
     if windows.is_empty() {
         return false;
@@ -621,6 +696,7 @@ fn fill_snapshot(snap: &mut ProviderSnapshot, windows: Vec<AgyWindow>, payload: 
     snap.rolling = r;
     snap.weekly = w;
     snap.monthly = m;
+    snap.groups = group_windows(&windows);
     snap.balance = sniff_credits(payload);
     true
 }
@@ -825,11 +901,11 @@ mod tests {
             .iter()
             .find(|w| w.used_percent == 60.0 && w.kind == Kind::Other)
             .expect("30 day → Other 且 used=60");
-        assert_eq!(month.scope.as_deref(), Some("Gemini"));
+        assert_eq!(month.scope.as_deref(), Some("gemini"));
         assert_eq!(month.resets_at, None, "gemini-month 没有 resetTime");
-        // nested remaining:{remainingFraction:0.05} → 95（Claude + GPT scope）
+        // nested remaining:{remainingFraction:0.05} → 95（third_party scope）
         let w = find(&windows, 95.0);
-        assert_eq!(w.scope.as_deref(), Some("Claude + GPT"));
+        assert_eq!(w.scope.as_deref(), Some("third_party"));
         assert_eq!(w.kind, Kind::Session);
         // epoch 毫秒 reset：(1-0.9)*100 → 10（周窗另一条）
         let weekly_ms = windows
@@ -843,8 +919,8 @@ mod tests {
             .find(|w| w.kind == Kind::Other && w.resets_at == Some(1_790_769_600))
             .expect("protobuf timestamp 被解析");
         assert_eq!(proto.used_percent, 50.0);
-        // scope 规范化：Claude + GPT
-        assert!(windows.iter().any(|w| w.scope.as_deref() == Some("Claude + GPT")));
+        // scope 规范化：third_party
+        assert!(windows.iter().any(|w| w.scope.as_deref() == Some("third_party")));
     }
 
     #[test]
@@ -908,19 +984,52 @@ mod tests {
         );
     }
 
+    /// 回归：上游 weekly bucket 的 description 含 "refresh in 1 day, 15 hours"。
+    /// 旧的拼接判据把它当 5 小时窗口 → 周额度丢失、5h/周串槽
+    /// （实测 2026-11-12，账号 yankelandor875 的 Gemini 周额度 94.3% 剩余）。
+    #[test]
+    fn weekly_bucket_with_hours_in_description_stays_weekly() {
+        // 真实 bucket 的字段顺序：bucketId, window, displayName, description
+        let labels = [
+            Some("gemini-weekly"),
+            None,
+            Some("weekly"),
+            Some("Weekly Limit Remaining"),
+            Some("You have used some of your weekly limit, it will fully refresh in 1 day, 15 hours."),
+        ];
+        assert_eq!(
+            quota_window_kind(&labels),
+            Kind::Weekly,
+            "周额度不能被 description 里的 15 hours 抢走"
+        );
+        // 25 hours 同理（旧逻辑同样误判）
+        assert_eq!(
+            quota_window_kind(&[Some("weekly"), Some("refresh in 25 hours")]),
+            Kind::Weekly
+        );
+        // 数字边界本身：15 hours / 25 hours 不算 5 小时窗口
+        assert!(!contains_5hour("15 hours"));
+        assert!(!contains_5hour("25 hours"));
+        assert!(!contains_5hour("x5 hours"));
+        assert!(contains_5hour("5 hours"));
+        assert!(contains_5hour("refresh in 5 hours"));
+        assert!(contains_5hour("5-hour"));
+        assert!(contains_5hour("5 -hour"));
+    }
+
     #[test]
     fn scope_normalization_two_pools() {
         assert_eq!(
             quota_scope(&Value::String("Gemini Models".into())).as_deref(),
-            Some("Gemini")
+            Some("gemini")
         );
         assert_eq!(
             quota_scope(&Value::String("Claude and GPT models".into())).as_deref(),
-            Some("Claude + GPT")
+            Some("third_party")
         );
         assert_eq!(
             quota_scope(&Value::String("openai-compat".into())).as_deref(),
-            Some("Claude + GPT")
+            Some("third_party")
         );
         // 其他池保留原文（trim 后）
         assert_eq!(
@@ -930,6 +1039,113 @@ mod tests {
         // 空 → None
         assert_eq!(quota_scope(&Value::String("   ".into())), None);
         assert_eq!(quota_scope(&Value::Number(3.into())), None);
+    }
+
+    /// Gemini4（Argon）池识别：必须在普通 gemini 之前判定，否则被吞进
+    /// `gemini`；普通 Gemini 3.x 不得误入。
+    #[test]
+    fn gemini4_scope_is_distinguished_from_plain_gemini() {
+        for label in [
+            "Gemini 4 Models",
+            "gemini4",
+            "Gemini-4 Models",
+            "gemini_4",
+            "Gemini 4 Argon",
+            "Argon models",
+        ] {
+            assert_eq!(
+                quota_scope(&Value::String(label.into())).as_deref(),
+                Some("gemini4"),
+                "{label} 应归入 gemini4 池"
+            );
+        }
+        for label in ["Gemini Models", "gemini 3.8 flash", "gemini-3.1-pro"] {
+            assert_eq!(
+                quota_scope(&Value::String(label.into())).as_deref(),
+                Some("gemini"),
+                "{label} 应保持普通 gemini 池"
+            );
+        }
+    }
+
+    /// 分组投影：summary fixture → gemini（5h=80/周=25/月=60）与
+    /// third_party（5h=95，无周/月）两池；顺序 gemini 在前。
+    #[test]
+    fn group_windows_splits_pools_with_per_pool_projection() {
+        let windows = parse_quota_summary(&fixture(include_str!("../../tests/fixtures/antigravity_summary.json")));
+        let groups = group_windows(&windows);
+        assert_eq!(groups.len(), 2, "Gemini Models + Claude and GPT 两池");
+        assert_eq!(groups[0].id, "gemini");
+        assert_eq!(groups[0].label, "Gemini 模型");
+        assert_eq!(groups[0].rolling.as_ref().unwrap().percent, Some(80.0));
+        assert_eq!(groups[0].weekly.as_ref().unwrap().percent, Some(25.0));
+        assert_eq!(groups[0].monthly.as_ref().unwrap().percent, Some(60.0));
+        assert_eq!(groups[1].id, "third_party");
+        assert_eq!(groups[1].label, "第三方模型");
+        assert_eq!(groups[1].rolling.as_ref().unwrap().percent, Some(95.0));
+        assert!(groups[1].weekly.is_none() && groups[1].monthly.is_none());
+        // 顶层投影 = 跨池取最高（既有语义不变）
+        let (r, w, m) = project(&windows);
+        assert_eq!(r.unwrap().percent, Some(95.0));
+        assert_eq!(w.unwrap().percent, Some(25.0));
+        assert_eq!(m.unwrap().percent, Some(60.0));
+    }
+
+    /// 回归（实测 2026-11-12，账号 yankelandor875）：上游 weekly bucket 的
+    /// `description` 含 "it will fully refresh in 1 day, 15 hours."。
+    /// 旧判据把 description 拼进正则输入，`15 hours` 命中 5 小时窗口 →
+    /// **周额度被吃掉、5h 槽显示成 5.7%**（真实周额度）。
+    /// 修复后：gemini 池必须是 5h=0% / 周=6%。
+    #[test]
+    fn weekly_bucket_description_hours_do_not_hijack_the_five_hour_slot() {
+        let payload = fixture(include_str!(
+            "../../tests/fixtures/antigravity_summary_hours_in_description.json"
+        ));
+        let windows = parse_quota_summary(&payload);
+        let groups = group_windows(&windows);
+        assert_eq!(groups.len(), 2);
+        let gemini = &groups[0];
+        assert_eq!(gemini.id, "gemini");
+        assert_eq!(
+            gemini.rolling.as_ref().unwrap().percent,
+            Some(0.0),
+            "5h 剩余 100% → 已用 0%（旧 bug 会显示周额度的 5.7%）"
+        );
+        assert_eq!(
+            gemini.weekly.as_ref().unwrap().percent,
+            Some(6.0),
+            "周剩余 94.3% → 已用 6%（旧 bug 下整根丢失）"
+        );
+        // 第三方池不受影响
+        assert_eq!(groups[1].rolling.as_ref().unwrap().percent, Some(0.0));
+        assert_eq!(groups[1].weekly.as_ref().unwrap().percent, Some(0.0));
+    }
+
+    /// 三池混合 + 无 scope 归 default + 已知池固定序、未知池首现序。
+    #[test]
+    fn group_windows_orders_known_pools_first_then_appearance() {
+        let mk = |scope: Option<&str>, used: f64, kind: Kind| AgyWindow {
+            kind,
+            scope: scope.map(|s| s.to_string()),
+            used_percent: used,
+            resets_at: None,
+        };
+        let windows = vec![
+            mk(Some("custom"), 1.0, Kind::Weekly),
+            mk(Some("gemini4"), 2.0, Kind::Weekly),
+            mk(None, 3.0, Kind::Session),
+            mk(Some("third_party"), 4.0, Kind::Session),
+            mk(Some("gemini"), 5.0, Kind::Session),
+        ];
+        let groups = group_windows(&windows);
+        let ids: Vec<&str> = groups.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, vec!["gemini", "third_party", "gemini4", "custom", "default"]);
+        assert_eq!(groups[4].label, "模型额度");
+        // 同池多窗口同槽取最高
+        let mut again = windows.clone();
+        again.push(mk(Some("gemini"), 9.0, Kind::Session));
+        let groups2 = group_windows(&again);
+        assert_eq!(groups2[0].rolling.as_ref().unwrap().percent, Some(9.0));
     }
 
     #[test]
@@ -944,10 +1160,10 @@ mod tests {
         assert_eq!(r.resets_at, Some(1_788_440_400), "2026-09-03T13:00:00Z");
         assert!(w.is_none() && m.is_none(), "legacy 只有 session 池");
         // scope 分组：两条不同 scope 各留一条（serde Map 按键排序，按 scope 找）
-        assert!(windows.iter().any(|x| x.scope.as_deref() == Some("Gemini")));
+        assert!(windows.iter().any(|x| x.scope.as_deref() == Some("gemini")));
         assert!(windows
             .iter()
-            .any(|x| x.scope.as_deref() == Some("Claude + GPT")));
+            .any(|x| x.scope.as_deref() == Some("third_party")));
         // response 包裹被解开
         assert!(windows.iter().all(|x| x.kind == Kind::Session));
     }

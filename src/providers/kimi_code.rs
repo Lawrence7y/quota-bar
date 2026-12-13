@@ -94,13 +94,11 @@ impl QuotaProvider for KimiCodeProvider {
                 .set("connect-protocol-version", "1")
                 .set("Content-Type", "application/json")
                 .set("Accept", "application/json");
-            if let Ok((status, body)) = finish(post.send_string("{}")) {
-                if let Ok(value) = interpret(status, &body) {
-                    if let Some(monthly) = norm_monthly(&value) {
+            if let Ok((status, body)) = finish(post.send_string("{}"))
+                && let Ok(value) = interpret(status, &body)
+                    && let Some(monthly) = norm_monthly(&value) {
                         snap.monthly = Some(monthly);
                     }
-                }
-            }
         }
         snap
     }
@@ -169,8 +167,8 @@ fn interpret(status: u16, body: &str) -> Result<Value, (String, String)> {
             .unwrap_or_else(|| "API error".to_string());
         return Err((code, message));
     }
-    if let Some(num) = value.get("code").and_then(Value::as_f64) {
-        if num != 200.0 {
+    if let Some(num) = value.get("code").and_then(Value::as_f64)
+        && num != 200.0 {
             let message = value
                 .get("msg")
                 .and_then(Value::as_str)
@@ -179,7 +177,6 @@ fn interpret(status: u16, body: &str) -> Result<Value, (String, String)> {
                 .unwrap_or_else(|| format!("API error (code {})", num as i64));
             return Err(("api".into(), message));
         }
-    }
     if status != 200 {
         return Err(("http".into(), format!("upstream HTTP {status}")));
     }
@@ -195,11 +192,10 @@ fn norm_usages(value: &Value) -> (Option<UsageWindow>, Option<UsageWindow>) {
         return (None, None);
     };
     let mut weekly = None;
-    if let Some(usage) = obj.get("usage") {
-        if usage.is_object() {
+    if let Some(usage) = obj.get("usage")
+        && usage.is_object() {
             weekly = detail_window(usage);
         }
-    }
     let mut rolling = None;
     if let Some(limits) = obj.get("limits").and_then(Value::as_array) {
         let mut five_hour: Option<&Value> = None;
@@ -224,13 +220,11 @@ fn norm_usages(value: &Value) -> (Option<UsageWindow>, Option<UsageWindow>) {
         if five_hour.is_none() {
             five_hour = limits.first();
         }
-        if let Some(item) = five_hour {
-            if let Some(detail) = item.get("detail") {
-                if detail.is_object() {
+        if let Some(item) = five_hour
+            && let Some(detail) = item.get("detail")
+                && detail.is_object() {
                     rolling = detail_window(detail);
                 }
-            }
-        }
     }
     (rolling, weekly)
 }
@@ -242,11 +236,10 @@ fn detail_window(d: &Value) -> Option<UsageWindow> {
     }
     let limit = to_num(d.get("limit"));
     let mut used = to_num(d.get("used"));
-    if used.is_none() {
-        if let (Some(limit_val), Some(remaining)) = (limit, to_num(d.get("remaining"))) {
+    if used.is_none()
+        && let (Some(limit_val), Some(remaining)) = (limit, to_num(d.get("remaining"))) {
             used = Some(limit_val - remaining);
         }
-    }
     let limit = limit?;
     if limit <= 0.0 {
         return None;
@@ -325,15 +318,14 @@ fn to_num(v: Option<&Value>) -> Option<f64> {
 /// 复位时间串 → unix 秒：纯数字（秒/毫秒 epoch）或 ISO-8601。
 fn epoch_from_str(s: &str) -> Option<i64> {
     let t = s.trim();
-    if let Ok(n) = t.parse::<f64>() {
-        if n > 1e9 {
+    if let Ok(n) = t.parse::<f64>()
+        && n > 1e9 {
             return Some(if n >= 1e12 {
                 (n / 1000.0) as i64
             } else {
                 n as i64
             });
         }
-    }
     iso_to_epoch_sec(t)
 }
 

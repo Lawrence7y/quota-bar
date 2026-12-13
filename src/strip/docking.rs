@@ -42,8 +42,8 @@ fn cache() -> &'static Cache {
                 unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok() };
             for taskbar in receiver {
                 let rectangles = automation.as_ref().and_then(|a| scan(a, taskbar));
-                if let Some(cache) = CACHE.get() {
-                    if let Some(entry) = cache.entries.lock().unwrap().get_mut(&taskbar) {
+                if let Some(cache) = CACHE.get()
+                    && let Some(entry) = cache.entries.lock().unwrap().get_mut(&taskbar) {
                         let changed = entry.rectangles != rectangles;
                         entry.rectangles = rectangles;
                         entry.pending = false;
@@ -52,7 +52,6 @@ fn cache() -> &'static Cache {
                             cache.revision.fetch_add(1, Ordering::Relaxed);
                         }
                     }
-                }
             }
         });
         Cache {

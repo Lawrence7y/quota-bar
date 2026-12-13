@@ -258,12 +258,11 @@ mod tests {
             let port = std::fs::read_to_string(profile.join("DevToolsActivePort"))
                 .ok()
                 .and_then(|s| s.lines().next()?.parse::<u16>().ok());
-            if let Some(cookie) = port.and_then(|p| read_cookies(&http, p, &url, "127.0.0.1")) {
-                if cookie == "quota_fixture=captured" {
+            if let Some(cookie) = port.and_then(|p| read_cookies(&http, p, &url, "127.0.0.1"))
+                && cookie == "quota_fixture=captured" {
                     captured = true;
                     break;
                 }
-            }
             std::thread::sleep(Duration::from_millis(200));
         }
         let _ = browser.kill();
@@ -271,11 +270,10 @@ mod tests {
         done.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = server.join();
         // Verify the resolved target before deleting a Windows directory tree.
-        if let Ok(resolved) = profile.canonicalize() {
-            if resolved.starts_with(&temp_root) && resolved != temp_root {
+        if let Ok(resolved) = profile.canonicalize()
+            && resolved.starts_with(&temp_root) && resolved != temp_root {
                 let _ = std::fs::remove_dir_all(resolved);
             }
-        }
         assert!(
             captured,
             "CDP should read the HttpOnly fixture cookie from our dedicated profile"

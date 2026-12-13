@@ -408,7 +408,7 @@ unsafe extern "system" fn wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    unsafe {
+    super::guarded("prompt", || unsafe {
         let _ = lparam;
         let st = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
         match msg {
@@ -437,7 +437,7 @@ unsafe extern "system" fn wndproc(
             WM_DESTROY => LRESULT(0),
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
-    }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -464,11 +464,10 @@ mod tests {
         let t = wide(title);
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if let Ok(h) = unsafe { FindWindowW(PCWSTR(class.as_ptr()), PCWSTR(t.as_ptr())) } {
-                if !h.0.is_null() {
+            if let Ok(h) = unsafe { FindWindowW(PCWSTR(class.as_ptr()), PCWSTR(t.as_ptr())) }
+                && !h.0.is_null() {
                     return h;
                 }
-            }
             assert!(Instant::now() < deadline, "输入框 `{title}` 5s 内未出现");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -480,11 +479,9 @@ mod tests {
         loop {
             if let Ok(h) =
                 unsafe { FindWindowExW(dlg, HWND::default(), w!("EDIT"), PCWSTR::null()) }
-            {
-                if !h.0.is_null() {
+                && !h.0.is_null() {
                     return h;
                 }
-            }
             assert!(Instant::now() < deadline, "EDIT 子窗口 5s 内未出现");
             std::thread::sleep(Duration::from_millis(10));
         }

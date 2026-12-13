@@ -190,6 +190,8 @@ pub fn remove(settings: &mut Settings, id: ProviderId, account_id: &str) -> Resu
 }
 
 #[cfg(test)]
+// 测试里"先 Default 再逐字段赋值"更能直接对应断言意图（与生产构造路径无关）。
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
 

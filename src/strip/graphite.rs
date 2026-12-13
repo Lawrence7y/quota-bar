@@ -4,7 +4,7 @@ use windows::Win32::Foundation::{COLORREF, POINT, RECT};
 use windows::Win32::Graphics::Gdi::*;
 
 use super::{geometry::Metrics, layout::local_hm, logos, paint};
-use crate::model::{ProviderId, ProviderSnapshot, WindowSlot};
+use crate::model::{ProviderId, ProviderSnapshot};
 use crate::theme::{self, Theme};
 
 pub const PAD: i32 = 18;
@@ -24,11 +24,17 @@ pub struct Detail {
     pub progress: Option<u32>,
     pub color: u32,
     pub error: bool,
+    /// 标签列按**内容实测**宽度排（不套固定 42 DIP）：网关的逐账号明细里标签
+    /// 就是账号名（`193****3905`），固定列会把名字截成 `193**…`。
+    /// 数值列随之拿到剩余宽度。默认 false = 原固定列（窗口/余额行不变）。
+    pub flex: bool,
 }
 
 #[derive(Debug)]
 pub struct Row {
     pub provider: ProviderId,
+    /// 上游品牌（magpie 行）：面板据此选 logo 与展示名；`None` = 用 `provider`。
+    pub brand: Option<String>,
     pub account: String,
     pub level: String,
     pub details: Vec<Detail>,
@@ -42,91 +48,233 @@ pub fn rows_at(snapshots: &[ProviderSnapshot], threshold: u8, now: i64) -> Vec<R
     let t = theme::detect();
     snapshots
         .iter()
-        .map(|snapshot| {
-            let updated = if snapshot.fetched_at == 0 {
-                String::new()
-            } else {
-                format!("{} 更新", local_hm(snapshot.fetched_at))
-            };
-            let mut details = Vec::new();
-            for slot in WindowSlot::ALL {
-                let Some(window) = snapshot.window(slot) else {
-                    continue;
-                };
-                let pct = window.pct();
-                let remaining = window
-                    .reset_in_sec
-                    .map(|s| s.max(0.0) as i64)
-                    .or_else(|| window.resets_at.map(|at| (at - now).max(0)));
-                details.push(Detail {
-                    label: match slot {
-                        WindowSlot::Rolling => "5小时",
-                        WindowSlot::Weekly => "周",
-                        WindowSlot::Monthly => "月",
-                    }
-                    .into(),
-                    value: pct
-                        .map(|p| format!("{p:.0}%"))
-                        .unwrap_or_else(|| "--".into()),
-                    updated: updated.clone(),
-                    reset: remaining
-                        .map(|s| format!("{}后重置", paint::format_reset(s)))
-                        .unwrap_or_default(),
-                    progress: pct.map(|p| (p.clamp(0.0, 100.0) * 100.0).round() as u32),
-                    color: theme::level_color(&t, pct, threshold),
-                    error: false,
-                });
-            }
-            if let Some(balance) = snapshot.balance {
-                details.push(Detail {
-                    label: "余额".into(),
-                    value: balance.format(),
-                    updated: updated.clone(),
-                    reset: if snapshot.use_balance {
-                        "超量扣余额".into()
-                    } else {
-                        String::new()
-                    },
-                    progress: None,
-                    color: t.dot_off,
-                    error: false,
-                });
-            }
-            if snapshot.error.is_some() {
-                details.push(Detail {
-                    label: "!".into(),
-                    value: snapshot
-                        .message
-                        .as_deref()
-                        .or(snapshot.error.as_deref())
-                        .unwrap_or("额度暂不可用")
-                        .into(),
-                    updated: String::new(),
-                    reset: String::new(),
-                    progress: None,
-                    color: t.dot_low,
-                    error: true,
-                });
-            }
-            if details.is_empty() {
-                details.push(Detail {
-                    label: "额度".into(),
-                    value: "--".into(),
-                    updated: String::new(),
-                    reset: "等待获取额度".into(),
-                    progress: None,
-                    color: t.dot_off,
-                    error: false,
-                });
-            }
-            Row {
-                provider: snapshot.provider,
-                account: snapshot.account_label.clone().unwrap_or_default(),
-                level: snapshot.level.clone().unwrap_or_default(),
-                details,
-            }
-        })
+        .flat_map(|snapshot| panel_rows(snapshot, &t, threshold, now))
         .collect()
+}
+
+/// 单个快照 → 面板行（Antigravity 分组数据**逐池一行**，`level` 行 = 池名；
+/// 余额 / 错误详情跟首行；无分组 = 原单行）。
+fn panel_rows(snapshot: &ProviderSnapshot, t: &Theme, threshold: u8, now: i64) -> Vec<Row> {
+    let updated = if snapshot.fetched_at == 0 {
+        String::new()
+    } else {
+        format!("{} 更新", local_hm(snapshot.fetched_at))
+    };
+    // 分组池：每池一行；池窗口 + （首行）余额/错误。
+    if !snapshot.groups.is_empty() {
+        return snapshot
+            .groups
+            .iter()
+            .enumerate()
+            .map(|(i, g)| {
+                let mut details = window_details(
+                    g.rolling.as_ref(),
+                    g.weekly.as_ref(),
+                    g.monthly.as_ref(),
+                    &updated,
+                    t,
+                    threshold,
+                    now,
+                );
+                if i == 0 {
+                    if let Some(balance) = snapshot.balance {
+                        details.push(Detail {
+                            label: "余额".into(),
+                            value: balance.format(),
+                            updated: updated.clone(),
+                            reset: if snapshot.use_balance {
+                                "超量扣余额".into()
+                            } else {
+                                String::new()
+                            },
+                            progress: None,
+                            color: t.dot_off,
+                            error: false,
+                            flex: false,
+                        });
+                    }
+                    if snapshot.error.is_some() {
+                        details.push(Detail {
+                            label: "!".into(),
+                            value: snapshot
+                                .message
+                                .clone()
+                                .unwrap_or_else(|| "额度暂不可用".into()),
+                            updated: String::new(),
+                            reset: String::new(),
+                            progress: None,
+                            color: t.dot_low,
+                            error: true,
+                            flex: false,
+                        });
+                    }
+                }
+                if details.is_empty() {
+                    details.push(Detail {
+                        label: "额度".into(),
+                        value: "--".into(),
+                        updated: String::new(),
+                        reset: "等待获取额度".into(),
+                        progress: None,
+                        color: t.dot_off,
+                        error: false,
+                        flex: false,
+                    });
+                }
+                Row {
+                    provider: snapshot.provider,
+                    brand: snapshot.brand.clone(),
+                    account: snapshot.account_label.clone().unwrap_or_default(),
+                    level: g.label.clone(),
+                    details,
+                }
+            })
+            .collect();
+    }
+
+    // 无分组：原单行（三窗口 + 余额 + 错误）。
+    let mut details = window_details(
+        snapshot.rolling.as_ref(),
+        snapshot.weekly.as_ref(),
+        snapshot.monthly.as_ref(),
+        &updated,
+        t,
+        threshold,
+        now,
+    );
+    if let Some(balance) = snapshot.balance {
+        details.push(Detail {
+            label: "余额".into(),
+            value: balance.format(),
+            updated: updated.clone(),
+            reset: if snapshot.use_balance {
+                "超量扣余额".into()
+            } else {
+                String::new()
+            },
+            progress: None,
+            color: t.dot_off,
+            error: false,
+            flex: false,
+        });
+    }
+    // 派生指标（网关：今日消耗 / 每兆 token 积分）：无进度条、无重置倒计时。
+    for metric in &snapshot.metrics {
+        details.push(Detail {
+            label: metric.label.clone(),
+            value: metric.value.clone(),
+            // 更新时刻只在首行（余额）出现一次：每行重复「22:22 更新」纯噪音。
+            updated: String::new(),
+            reset: String::new(),
+            progress: None,
+            color: if metric.tone.as_deref() == Some("warn") {
+                t.dot_low
+            } else {
+                t.dot_off
+            },
+            error: false,
+            // 标签 = 上游指标名（`1M tok` / `账号池`），固定 42 DIP 会截断。
+            flex: true,
+        });
+    }
+    // 逐账号明细（网关上游池）：每个账号一行，名称在左、余额+今日在右。
+    for sub in &snapshot.sub_rows {
+        let mut value = sub.balance.clone();
+        if !sub.today.is_empty() {
+            if value.is_empty() {
+                value = format!("今日 {}", sub.today);
+            } else {
+                value.push_str(&format!(" · 今日 {}", sub.today));
+            }
+        }
+        if value.is_empty() {
+            value = "--".into();
+        }
+        details.push(Detail {
+            label: sub.name.clone(),
+            value,
+            updated: String::new(),
+            reset: sub.state.clone(),
+            progress: None,
+            color: if sub.warn { t.dot_low } else { t.dot_off },
+            error: false,
+            // 标签 = 账号名，套 42 DIP 固定列会被截成 `193**…`。
+            flex: true,
+        });
+    }
+    if snapshot.error.is_some() {
+        details.push(Detail {
+            label: "!".into(),
+            value: snapshot
+                .message
+                .clone()
+                .or_else(|| snapshot.error.clone())
+                .unwrap_or_else(|| "额度暂不可用".into()),
+            updated: String::new(),
+            reset: String::new(),
+            progress: None,
+            color: t.dot_low,
+            error: true,
+            flex: false,
+        });
+    }
+    if details.is_empty() {
+        details.push(Detail {
+            label: "额度".into(),
+            value: "--".into(),
+            updated: String::new(),
+            reset: "等待获取额度".into(),
+            progress: None,
+            color: t.dot_off,
+            error: false,
+            flex: false,
+        });
+    }
+    vec![Row {
+        provider: snapshot.provider,
+        brand: snapshot.brand.clone(),
+        account: snapshot.account_label.clone().unwrap_or_default(),
+        level: snapshot.level.clone().unwrap_or_default(),
+        details,
+    }]
+}
+
+/// 三窗口 → Detail 列表（缺窗口跳过，绝不造 0）。
+fn window_details(
+    rolling: Option<&crate::model::UsageWindow>,
+    weekly: Option<&crate::model::UsageWindow>,
+    monthly: Option<&crate::model::UsageWindow>,
+    updated: &str,
+    t: &Theme,
+    threshold: u8,
+    now: i64,
+) -> Vec<Detail> {
+    let mut details = Vec::new();
+    for (label, window) in [("5小时", rolling), ("周", weekly), ("月", monthly)] {
+        let Some(window) = window else {
+            continue;
+        };
+        let pct = window.pct();
+        let remaining = window
+            .reset_in_sec
+            .map(|s| s.max(0.0) as i64)
+            .or_else(|| window.resets_at.map(|at| (at - now).max(0)));
+        details.push(Detail {
+            label: label.into(),
+            value: pct
+                .map(|p| format!("{p:.0}%"))
+                .unwrap_or_else(|| "--".into()),
+            updated: updated.to_string(),
+            reset: remaining
+                .map(|s| format!("{}后重置", paint::format_reset(s)))
+                .unwrap_or_default(),
+            progress: pct.map(|p| (p.clamp(0.0, 100.0) * 100.0).round() as u32),
+            color: theme::level_color(t, pct, threshold),
+            error: false,
+            flex: false,
+        });
+    }
+    details
 }
 
 pub fn detail_height(detail: &Detail, m: &Metrics) -> i32 {
@@ -228,8 +376,14 @@ pub fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
     }
 }
 
+#[allow(dead_code)] // 按 provider 画图的入口（面板走 logo_key）
 pub fn logo(dc: HDC, provider: ProviderId, x: i32, y: i32, size: i32) {
-    let Some(bitmap) = logos::logo_bitmap(provider, size as u32) else {
+    logo_key(dc, provider.as_str(), x, y, size);
+}
+
+/// 同 [`logo`]，按字符串键（magpie 行用它贴上游品牌的图标）。
+pub fn logo_key(dc: HDC, key: &str, x: i32, y: i32, size: i32) {
+    let Some(bitmap) = logos::logo_bitmap_key(key, size as u32) else {
         return;
     };
     unsafe {
@@ -277,21 +431,27 @@ pub fn paint_row(
     };
     let y = top + m.st(10);
     let icon = m.sc(24);
-    logo(dc, row.provider, pad, y, icon);
+    if let Some(key) = logos::brand_logo_key(row.provider, row.brand.as_deref()) {
+        logo_key(dc, key, pad, y, icon);
+    }
     let name_x = pad + icon + m.st(8);
-    let name = match row.provider {
-        ProviderId::Codex => "ChatGPT",
-        ProviderId::Mimo => "MiMo",
-        ProviderId::MimoSg => "MiMo 新加坡",
-        ProviderId::Antigravity => "Antigravity",
-        ProviderId::StepFun => "StepFun",
-        _ => row.provider.display_name(),
+    let name: String = match row.brand.as_deref() {
+        // magpie 行：展示上游供应商名（`ChatGPT` / `Qoder CN` / `MiniMax Code`）。
+        Some(brand) => crate::providers::magpie::brand_display(brand, None),
+        None => match row.provider {
+            ProviderId::Codex => "ChatGPT".into(),
+            ProviderId::Mimo => "MiMo".into(),
+            ProviderId::MimoSg => "MiMo 新加坡".into(),
+            ProviderId::Antigravity => "Antigravity".into(),
+            ProviderId::StepFun => "StepFun".into(),
+            _ => row.provider.display_name().into(),
+        },
     };
     text(
         dc,
         fonts.0,
         rect(name_x, y, identity_w - icon - m.st(8), line),
-        name,
+        &name,
         t.fg,
         false,
     );
@@ -325,12 +485,31 @@ pub fn paint_row(
     } else {
         y
     };
+    // flex 行（网关指标 / 逐账号明细）共用**同一列宽**：各行标签长度不同，
+    // 逐行测宽会让数值列左缘参差；取该行所有 flex 标签的最大实测宽。
+    let flex_label_w = {
+        let old = unsafe { SelectObject(dc, HGDIOBJ(fonts.2 as _)) };
+        let widest = row
+            .details
+            .iter()
+            .filter(|d| d.flex)
+            .map(|d| paint::text_size(dc, &d.label).0)
+            .max()
+            .unwrap_or(0);
+        unsafe {
+            SelectObject(dc, old);
+        }
+        (widest + m.st(10)).min(w / 2).max(m.st(42))
+    };
     for detail in &row.details {
-        let label_w = m.st(42);
-        let value_w = if detail.error {
-            w - label_w
+        // 固定列（窗口/余额行，42/76 DIP）保证同类行纵向对齐；flex 行（网关的
+        // 指标与逐账号明细）标签是账号名/指标名，按实测宽度给列。
+        let (label_w, value_w) = if detail.flex {
+            (flex_label_w, (w - flex_label_w).max(0))
+        } else if detail.error {
+            (m.st(42), w - m.st(42))
         } else {
-            m.st(76).min(w - label_w)
+            (m.st(42), m.st(76).min(w - m.st(42)))
         };
         text(
             dc,
@@ -418,6 +597,44 @@ mod tests {
         assert_eq!(result[0].details[0].value, "¥12.34");
         assert!(result[1].details[0].error);
         assert!(logos::logo_bytes(result[1].provider).is_some());
+    }
+    #[test]
+    fn antigravity_groups_expand_into_one_panel_row_per_pool() {
+        use crate::model::QuotaGroup;
+        let mut s = ProviderSnapshot::new(ProviderId::Antigravity);
+        s.account_label = Some("ye267@gmail.com".into());
+        s.balance = Some(Money {
+            amount: 888.0,
+            unit: MoneyUnit::Credits,
+        });
+        s.fetched_at = 1_700_000_000;
+        s.groups = vec![
+            QuotaGroup {
+                id: "gemini".into(),
+                label: "Gemini 模型".into(),
+                rolling: Some(UsageWindow::new_percent(10.0)),
+                weekly: Some(UsageWindow::new_percent(2.0)),
+                monthly: None,
+            },
+            QuotaGroup {
+                id: "gemini4".into(),
+                label: "Gemini4 模型".into(),
+                rolling: None,
+                weekly: Some(UsageWindow::new_percent(41.0)),
+                monthly: None,
+            },
+        ];
+        let result = rows(&[s], 10);
+        assert_eq!(result.len(), 2, "两池两行");
+        // 行标识：账号 = 邮箱，level 行 = 池名
+        assert_eq!(result[0].account, "ye267@gmail.com");
+        assert_eq!(result[0].level, "Gemini 模型");
+        assert_eq!(result[1].level, "Gemini4 模型");
+        // 各池自己的窗口；Gemini4 只有周
+        let v0: Vec<&str> = result[0].details.iter().map(|d| d.value.as_str()).collect();
+        assert_eq!(v0, vec!["10%", "2%", "888 cr"], "首行带余额");
+        let v1: Vec<&str> = result[1].details.iter().map(|d| d.value.as_str()).collect();
+        assert_eq!(v1, vec!["41%"], "次行无余额（跟首行）");
     }
     #[test]
     fn corners_and_layout_scale_without_clipping() {

@@ -124,16 +124,16 @@ fn interpret(status: u16, body: &str) -> Result<Value, (String, String)> {
             .unwrap_or_else(|| "API error".to_string());
         return Err((code, message));
     }
-    if let Some(num) = value.get("code").and_then(Value::as_f64) {
-        if num != 200.0 {
-            let message = value
-                .get("msg")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("API error (code {})", num as i64));
-            return Err(("api".into(), message));
-        }
+    if let Some(num) = value.get("code").and_then(Value::as_f64)
+        && num != 200.0
+    {
+        let message = value
+            .get("msg")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("API error (code {})", num as i64));
+        return Err(("api".into(), message));
     }
     if status != 200 {
         return Err(("http".into(), format!("upstream HTTP {status}")));
@@ -355,14 +355,15 @@ fn norm_mimo(value: &Value) -> (Windows, Option<String>) {
         .or_else(|| obj.and_then(|o| o.get("usage")).filter(|u| u.is_object()));
     if let Some(usage_v) = usage_val {
         let uf = usage_v.as_object().expect("filtered to object");
-        if w.is_empty_slot(WindowSlot::Weekly) {
-            if let Some(win) = win_from_detail(usage_v) {
-                if has_nn(inner, "limits") || has_nn(obj, "limits") {
-                    w.set(WindowSlot::Weekly, win);
-                } else if w.is_empty_slot(WindowSlot::Monthly) && w.is_empty_slot(WindowSlot::Rolling)
-                {
-                    w.set(WindowSlot::Monthly, win);
-                }
+        if w.is_empty_slot(WindowSlot::Weekly)
+            && let Some(win) = win_from_detail(usage_v)
+        {
+            if has_nn(inner, "limits") || has_nn(obj, "limits") {
+                w.set(WindowSlot::Weekly, win);
+            } else if w.is_empty_slot(WindowSlot::Monthly)
+                && w.is_empty_slot(WindowSlot::Rolling)
+            {
+                w.set(WindowSlot::Monthly, win);
             }
         }
         for (key, slot) in [
@@ -373,11 +374,10 @@ fn norm_mimo(value: &Value) -> (Windows, Option<String>) {
             if !w.is_empty_slot(slot) {
                 continue;
             }
-            if let Some(v) = uf.get(key).filter(|v| !v.is_null()) {
-                if let Some(win) = win_from_direct(v) {
+            if let Some(v) = uf.get(key).filter(|v| !v.is_null())
+                && let Some(win) = win_from_direct(v) {
                     w.set(slot, win);
                 }
-            }
         }
     }
 
@@ -402,18 +402,15 @@ fn norm_mimo(value: &Value) -> (Windows, Option<String>) {
                 if !w.is_empty_slot(slot) {
                     continue;
                 }
-                if let Some(v) = cont.get(k).filter(|v| !v.is_null()) {
-                    if let Some(win) = win_from_direct(v) {
+                if let Some(v) = cont.get(k).filter(|v| !v.is_null())
+                    && let Some(win) = win_from_direct(v) {
                         w.set(slot, win);
                     }
-                }
             }
             if w.is_empty_slot(WindowSlot::Monthly) && (has_nn(Some(cont), "limit") || has_nn(Some(cont), "used"))
-            {
-                if let Some(win) = win_from_detail(cont_v) {
+                && let Some(win) = win_from_detail(cont_v) {
                     w.set(WindowSlot::Monthly, win);
                 }
-            }
         }
         let arr = inner
             .and_then(|i| i.get(key))
@@ -506,8 +503,8 @@ fn norm_mimo(value: &Value) -> (Windows, Option<String>) {
                         .filter(|v| !v.is_null())
                 }),
         );
-        if w.is_empty_slot(WindowSlot::Weekly) {
-            if let Some(cp) = cp {
+        if w.is_empty_slot(WindowSlot::Weekly)
+            && let Some(cp) = cp {
                 w.set(
                     WindowSlot::Weekly,
                     UsageWindow {
@@ -518,27 +515,21 @@ fn norm_mimo(value: &Value) -> (Windows, Option<String>) {
                     },
                 );
             }
-        }
     }
 
     // ---- 全空兜底：inner.limit/used → 月窗；否则 obj.limit → 月窗 ----
     if w.is_empty() {
-        if let Some(inner_map) = inner {
-            if let Some(d) = win_from_detail_map(inner_map) {
-                if has_nn(Some(inner_map), "limit") || has_nn(Some(inner_map), "used") {
+        if let Some(inner_map) = inner
+            && let Some(d) = win_from_detail_map(inner_map)
+                && (has_nn(Some(inner_map), "limit") || has_nn(Some(inner_map), "used")) {
                     w.set(WindowSlot::Monthly, d);
                 }
-            }
-        }
-        if w.is_empty() {
-            if let Some(obj_map) = obj {
-                if has_nn(Some(obj_map), "limit") {
-                    if let Some(d) = win_from_detail_map(obj_map) {
+        if w.is_empty()
+            && let Some(obj_map) = obj
+                && has_nn(Some(obj_map), "limit")
+                    && let Some(d) = win_from_detail_map(obj_map) {
                         w.set(WindowSlot::Monthly, d);
                     }
-                }
-            }
-        }
     }
 
     // ---- rate_limit：primary → 5h，secondary → 周 ----
@@ -641,7 +632,7 @@ fn extract_level(
     let empty = Map::new();
     let inn = inn.unwrap_or(&empty);
     let sub = inn.get("subscription").and_then(Value::as_object);
-    for cand in [
+    if let Some(c) = [
         s(inn, "level"),
         s(inn, "plan"),
         s(inn, "tier"),
@@ -651,10 +642,8 @@ fn extract_level(
         obj.and_then(|m| s(m, "level")),
         obj.and_then(|m| s(m, "plan")),
         obj.and_then(|m| s(m, "tier")),
-    ] {
-        if let Some(c) = cand {
-            return Some(c);
-        }
+    ].into_iter().flatten().next() {
+        return Some(c);
     }
     if let Some(ds) = inn.get("data").and_then(Value::as_object) {
         return extract_level(obj, Some(ds));
@@ -678,11 +667,10 @@ fn win_from_detail_map(r: &Map<String, Value>) -> Option<UsageWindow> {
     ]));
     let ratio = to_num(pick(r, &["ratio", "amountUsedRatio", "kimiCodeUsedRatio"]));
     let mut pct = pct_from(limit, used, rem, pr, ratio);
-    if pct.is_none() {
-        if let Some(u) = to_num(r.get("utilization")) {
+    if pct.is_none()
+        && let Some(u) = to_num(r.get("utilization")) {
             pct = Some(u.clamp(0.0, 100.0).round());
         }
-    }
     let pct = pct?;
     let ra = parse_resets_at(pick(
         r,
@@ -823,11 +811,10 @@ fn parse_resets_at(v: Option<&Value>) -> Option<i64> {
             if let Some(e) = iso_to_epoch_sec(s) {
                 return Some(e);
             }
-            if let Ok(n) = s.trim().parse::<f64>() {
-                if n > 1e9 {
+            if let Ok(n) = s.trim().parse::<f64>()
+                && n > 1e9 {
                     return Some(if n < 1e12 { n as i64 } else { (n / 1000.0) as i64 });
                 }
-            }
             None
         }
         Value::Number(n) => {
@@ -846,14 +833,13 @@ fn parse_resets_at(v: Option<&Value>) -> Option<i64> {
 /// 非数字 → 由 resetsAt 推导；都缺 → None。
 fn parse_reset_in_sec(v: Option<&Value>, resets_at: Option<i64>) -> Option<f64> {
     let now = crate::model::now_sec() as i64;
-    if let Some(raw) = v.and_then(Value::as_f64) {
-        if raw >= 0.0 {
+    if let Some(raw) = v.and_then(Value::as_f64)
+        && raw >= 0.0 {
             if raw > 1e9 {
                 return resets_at.map(|t| (t - now).max(0) as f64);
             }
             return Some(raw);
         }
-    }
     resets_at.map(|t| (t - now).max(0) as f64)
 }
 

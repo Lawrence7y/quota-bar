@@ -235,7 +235,7 @@ quota-bar
 ```
 quota-bar
 开源 | MIT 许可证
-Rust 1.85+ | Windows 10/11
+Rust 1.88+ | Windows 10/11
 
 立即体验：github.com/yourname/quota-bar
 ```

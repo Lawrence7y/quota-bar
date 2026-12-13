@@ -84,8 +84,8 @@ mod tests {
 
     #[test]
     fn rgb_packs_colorref_bgr() {
-        assert_eq!(rgb(0xE8, 0x3A, 0x3A), 0x003A_3A_E8);
-        assert_eq!(CHROMA, 0x00FF_00_FF);
+        assert_eq!(rgb(0xE8, 0x3A, 0x3A), 0x003A_3AE8);
+        assert_eq!(CHROMA, 0x00FF_00FF);
     }
 
     #[test]

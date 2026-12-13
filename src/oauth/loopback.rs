@@ -174,13 +174,12 @@ pub fn parse_pasted(input: &str, expected_state: &str) -> Result<String, String>
     let code = code.filter(|c| !c.is_empty()).ok_or_else(|| {
         "粘贴内容里没有找到授权码（请粘贴完整的回调 URL，或形如 code=… 的授权码）".to_string()
     })?;
-    if let Some(state) = pasted_state {
-        if state != expected_state {
+    if let Some(state) = pasted_state
+        && state != expected_state {
             return Err(format!(
                 "state 不匹配：粘贴的回调属于另一次登录尝试（期望 {expected_state}，得到 {state}），请重试"
             ));
         }
-    }
     Ok(code)
 }
 

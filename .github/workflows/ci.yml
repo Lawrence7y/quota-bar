@@ -1,0 +1,44 @@
+name: CI
+
+# 只在 Windows 上跑：整个 crate 依赖 Win32 API（windows / keyring / 注册表 / GDI），
+# 在 Linux/macOS 上根本无法编译。README 承诺「cargo test 全部离线可跑」，
+# 这个工作流就是那条承诺的门禁。
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable, >= 1.88)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      # 不跑 `cargo fmt --check`：本仓库的手工排版（长行、对齐注释）与 rustfmt
+      # 默认输出不一致，强行 fmt 会产出与逻辑无关的巨量 diff。
+      - name: Clippy (deny warnings)
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked
+
+      - name: Release build (panic=unwind + LTO + static CRT)
+        run: cargo build --locked --release

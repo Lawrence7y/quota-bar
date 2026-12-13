@@ -30,6 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 /// 面板窗口状态（跨消息共享；字段存 isize 因为 HWND 不是 Send）。
+#[derive(Default)]
 pub struct PanelState {
     /// 0 = 尚未创建。
     pub hwnd: isize,
@@ -47,22 +48,6 @@ pub struct PanelState {
     pub menu_open: bool,
 }
 
-impl Default for PanelState {
-    fn default() -> Self {
-        Self {
-            hwnd: 0,
-            anchor_strip: 0,
-            anchor_taskbar: 0,
-            dpi: 0,
-            text_pct: 0,
-            name_font: 0,
-            pill_font: 0,
-            dim_font: 0,
-            scroll_y: 0,
-            menu_open: false,
-        }
-    }
-}
 
 impl App {
     pub(crate) fn panel_visible(&self) -> bool {
@@ -105,7 +90,13 @@ impl App {
         }
         unsafe {
             let class_name = w!("QuotaBarPanel");
-            let hinst = HINSTANCE(GetModuleHandleW(PCWSTR::null()).unwrap().0);
+            // 取不到模块句柄时宁可不建面板（返回空句柄），也不 panic：
+            // 面板是辅助 UI，它挂了不能带走整条任务栏。
+            let Ok(module) = GetModuleHandleW(PCWSTR::null()) else {
+                crate::dblog::log("panel: GetModuleHandleW failed; skip panel");
+                return HWND::default();
+            };
+            let hinst = HINSTANCE(module.0);
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 style: WNDCLASS_STYLES(0),
@@ -387,7 +378,11 @@ impl App {
             );
             let is_narrow = graphite::narrow(rc.right, &m);
             let body = graphite::body_height(&rows, &m, is_narrow);
-            let scroll = scroll.clamp(0, (body - (bottom - top)).max(0));
+            // 可视高度可能被极矮的面板压到 ≤ 0（极端 DPI / 小屏）。
+            // 旧实现直接用 `bottom - top` 当除数，body=0 时整数除零 panic
+            // → 整进程退出（任务栏条一起没）。这里钳到 0 并保证除数 ≥ 1。
+            let view_h = (bottom - top).max(0);
+            let scroll = scroll.clamp(0, (body - view_h).max(0));
             self.panel.lock().unwrap().scroll_y = scroll;
             let saved = SaveDC(md);
             IntersectClipRect(md, 1, top, rc.right - 1, bottom);
@@ -406,9 +401,11 @@ impl App {
                     false,
                 );
             }
-            if body > bottom - top {
-                let track_h = (bottom - top).max(1);
-                let thumb_h = (track_h * track_h / body).max(m.sc(20)).min(track_h);
+            if body > view_h && view_h > 0 {
+                let track_h = view_h;
+                let thumb_h = (track_h * track_h / body.max(1))
+                    .max(m.sc(20))
+                    .min(track_h);
                 let thumb_y = top + (track_h - thumb_h) * scroll / (body - track_h).max(1);
                 graphite::fill(
                     md,
@@ -574,10 +571,13 @@ pub(crate) unsafe extern "system" fn panel_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if let Some(app) = super::APP.get()
-        && app.panel.lock().unwrap().hwnd == hi(hwnd)
-    {
-        return app.handle_panel_message(hwnd, msg, wparam, lparam);
-    }
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    // 分流判断也要在 guarded 内（含取锁的 unwrap）。
+    super::guarded("panel", || {
+        if let Some(app) = super::APP.get()
+            && app.panel.lock().unwrap().hwnd == hi(hwnd)
+        {
+            return app.handle_panel_message(hwnd, msg, wparam, lparam);
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    })
 }

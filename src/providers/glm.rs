@@ -150,8 +150,8 @@ fn interpret(status: u16, body: &str) -> Result<Value, (String, String)> {
         return Err((code, message));
     }
     // GLM 信封：`{code: <非200数字>, msg}`。
-    if let Some(num) = value.get("code").and_then(Value::as_f64) {
-        if num != 200.0 {
+    if let Some(num) = value.get("code").and_then(Value::as_f64)
+        && num != 200.0 {
             let message = value
                 .get("msg")
                 .and_then(Value::as_str)
@@ -160,7 +160,6 @@ fn interpret(status: u16, body: &str) -> Result<Value, (String, String)> {
                 .unwrap_or_else(|| format!("API error (code {})", num as i64));
             return Err(("api".into(), message));
         }
-    }
     if status != 200 {
         return Err(("http".into(), format!("upstream HTTP {status}")));
     }
@@ -212,14 +211,13 @@ fn parse_limits(id: ProviderId, value: &Value) -> ProviderSnapshot {
             // TIME_LIMIT = MCP 工具月窗（dsh）。
             "TIME_LIMIT" => snap.monthly = Some(limit_window(item, percent)),
             // CREDIT_LIMIT → 余额（win balance 语义取 remaining；首条生效，同 win 的 find-first）。
-            "CREDIT_LIMIT" => {
-                if snap.balance.is_none() {
+            "CREDIT_LIMIT"
+                if snap.balance.is_none() => {
                     snap.balance = Some(Money {
                         amount: 100.0 - percent,
                         unit: MoneyUnit::Credits,
                     });
                 }
-            }
             // 未识别的 type：dsh 直接忽略，win 的"未知配额"标签 quota-bar 无槽位 —— 不造数据。
             _ => {}
         }

@@ -81,7 +81,8 @@ pub fn draw_text_halo(dc: HDC, x: i32, y: i32, s: &str, fg: u32, outline: u32) {
         let _ = SetBkMode(dc, TRANSPARENT);
         let _ = SetTextColor(dc, COLORREF(outline));
         // A single pixel shadow preserves small glyph shapes without a thick halo.
-        for (dx, dy) in [(0, 1)] {
+        {
+            let (dx, dy) = (0, 1);
             let _ = TextOutW(dc, x + dx, y + dy, &wcs);
         }
         let _ = SetTextColor(dc, COLORREF(fg));
@@ -107,6 +108,10 @@ pub fn draw_text_plain(dc: HDC, x: i32, y: i32, s: &str, color: u32) {
 /// 圆角矩形底座（实心填充 + 1px 描边）：容器盒 / 字母 tile / 血条共用。
 /// `corner` = GDI `RoundRect` 的角椭圆尺寸（= 半径 × 2）。画完恢复并
 /// 释放 pen/brush（GDI 句柄用完即删，防泄漏）。
+///
+/// 参数表沿用 GDI 的位置风格（x/y/w/h + 色值）；拆成 struct 反而会让
+/// 上百个绘制调用点变得难以对读。
+#[allow(clippy::too_many_arguments)]
 pub fn round_rect_filled(dc: HDC, x: i32, y: i32, w: i32, h: i32, fill: u32, border: u32, corner: i32) {
     if w <= 0 || h <= 0 {
         return;
@@ -127,6 +132,7 @@ pub fn round_rect_filled(dc: HDC, x: i32, y: i32, w: i32, h: i32, fill: u32, bor
 /// 血条：先画整宽轨道，再按 `frac_bp`（万分比 0..=10000，与 `ChipRow::bar_frac`
 /// 同单位）画填充（同圆角 = 端头半圆）；`None` 只画空轨道（缺失窗口），
 /// `Some` 填充色与该行数值文字同色。
+#[allow(clippy::too_many_arguments)]
 pub fn draw_bar(dc: HDC, x: i32, cy: i32, w: i32, h: i32, track: u32, frac_bp: Option<u32>, fill: u32) {
     if w <= 0 || h <= 0 {
         return;

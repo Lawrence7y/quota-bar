@@ -115,8 +115,8 @@ fn interpret(status: u16, body: &str) -> Result<Value, (String, String)> {
             .unwrap_or_else(|| "API error".to_string());
         return Err((code, message));
     }
-    if let Some(num) = value.get("code").and_then(Value::as_f64) {
-        if num != 200.0 {
+    if let Some(num) = value.get("code").and_then(Value::as_f64)
+        && num != 200.0 {
             let message = value
                 .get("msg")
                 .and_then(Value::as_str)
@@ -125,7 +125,6 @@ fn interpret(status: u16, body: &str) -> Result<Value, (String, String)> {
                 .unwrap_or_else(|| format!("API error (code {})", num as i64));
             return Err(("api".into(), message));
         }
-    }
     if status != 200 {
         return Err(("http".into(), format!("upstream HTTP {status}")));
     }

@@ -1,6 +1,7 @@
 ; QuotaBar 安装脚本（Inno Setup 6.7.x）
 ; 构建：D:\Inno Setup 6\ISCC.exe installer\quota-bar.iss
-; 产物：installer\QuotaBar-Setup-0.1.0.exe
+; 产物：installer\QuotaBar-Setup-{#MyAppVersion}.exe（版本取自下方 MyAppVersion）
+; 注意：*.exe 安装包不进仓库（见 .gitignore），需要时用本脚本重新打包。
 ;
 ; 设计取舍：
 ; - PrivilegesRequired=lowest：额度条是个人工具，纯按用户安装（{localappdata}\Programs），
@@ -10,7 +11,7 @@
 
 #define MyAppName "QuotaBar"
 #define MyAppNameZH "QuotaBar 额度条"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.2.0"
 #define MyAppExeName "quota-bar.exe"
 ; 应用 ID（GUID 固定，升级覆盖安装的关键）：由 {5B8E2C7A-9F3D-4E61-A7C4-8D2F5B1E0A93} 派生书写
 [Setup]

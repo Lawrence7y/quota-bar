@@ -48,6 +48,10 @@ pub const LOGO_PAD: i32 = 2;
 /// 无框套餐之间的纯间隙（sc 缩放；替代 text 样式的 ` · ` 文本分隔，
 /// 也是 `fold_segments` 在 chips 下的 `sep` 值）。
 pub const CHIP_GAP: i32 = 18;
+/// **同一供应商内**相邻模块（如 Antigravity 的 G / 3P / G4 池）之间的间隙。
+/// 比 `CHIP_GAP` 窄：靠间距差把"同一家的几个池"和"不同供应商"分开，
+/// 窄任务栏上也能省下可观宽度（2 账号 × 3 池 = 4 个间隙）。
+pub const CHIP_GROUP_GAP: i32 = 7;
 /// 盒内容左右内边距（st 缩放）。
 pub const CHIP_PAD_X: i32 = 5;
 /// 盒内行块上下内边距（st；参与 `rows_for_height` 判定）。
@@ -57,9 +61,17 @@ pub const CHIP_TILE_GAP: i32 = 6;
 /// 血条行行高（st；需求"行高 ≈ st(11~12px)"取 12）。
 pub const CHIP_ROW_H: i32 = 12;
 /// 行区内 列 之间的间距（标签|血条|数值，st）。
-pub const CHIP_COL_GAP: i32 = 6;
+/// 6 → 4：多模块条上每行有 2 处列间距，4 个模块 × 2 行 = 16 处，
+/// 收到 4 能省出约 30px（@150%）。
+pub const CHIP_COL_GAP: i32 = 4;
+/// 徽标（账号/池小标签）与右侧行区之间的间距（st）。
+pub const BADGE_GAP: i32 = 3;
+/// 徽标字号相对名字体的比例（%，st 缩放）——比正文小一号，避免抢视觉。
+pub const BADGE_FONT_PCT: i32 = 78;
 /// 紧凑进度条设计长度，兼顾多供应商显示与可辨识度。
-pub const CHIP_BAR_W: i32 = 34;
+/// 多账号 × 多池的条上每个模块都要一根（4 个模块 = 4×51px 物理像素 @150%），
+/// 34 → 24 才能在 677px 的窄任务栏上把 4 个模块一起放下。
+pub const CHIP_BAR_W: i32 = 24;
 /// 血条高度（sc 缩放，需求"≈4px（sc）"）。
 pub const CHIP_BAR_H: i32 = 5;
 /// 圆点与短名的间距。

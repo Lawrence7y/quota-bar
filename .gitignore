@@ -1,4 +1,11 @@
 /target
 
-# 安装包走 GitHub Releases，不进源码树
-installer/*.exe
+# 构建/发布产物与工具状态：体积大且可重新生成，不得入库。
+# （Windows 版安装包由 installer/quota-bar.iss 重新打包，截图是演示素材）
+/installer/*.exe
+/demo_screenshots/
+/.mimosa/
+
+# 运行时现场（配置损坏时的备份、原子写的半成品）
+*.json.bad
+*.json.tmp

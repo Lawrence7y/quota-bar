@@ -87,6 +87,38 @@ fn attach_parent_console(args: &[String]) {
     }
 }
 
+/// 配置写盘失败的统一提示。
+///
+/// 托盘常驻工具没有控制台，`Settings::save()` 旧实现把写盘失败全吞掉——
+/// 用户在菜单/CLI 里改了设置，“看起来生效、重启后丢失”，且没有任何现场。
+fn warn_if_not_saved(ok: bool) {
+    if !ok {
+        eprintln!(
+            "警告：配置写入失败（%LOCALAPPDATA%\\QuotaBar\\config.json），本次改动可能不会持久化"
+        );
+    }
+}
+
+/// 凭据参数：`-` = 从 stdin 读一行。
+///
+/// 密钥直接写在命令行里会进 argv：同用户的任意进程（WMI `CommandLine`）
+/// 与 PowerShell 历史都能看到。`-` 让调用方能走管道/粘贴而不落盘到历史。
+fn secret_from_arg(arg: &str) -> Result<String, String> {
+    if arg != "-" {
+        return Ok(arg.to_string());
+    }
+    eprintln!("从标准输入读取凭据（粘贴后回车）：");
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| format!("读取标准输入失败：{e}"))?;
+    let value = line.trim();
+    if value.is_empty() {
+        return Err("标准输入没有读到凭据".into());
+    }
+    Ok(value.to_string())
+}
+
 fn handle_cli(args: &[String]) -> Option<i32> {
     if args.is_empty() {
         return None;
@@ -103,6 +135,7 @@ fn handle_cli(args: &[String]) -> Option<i32> {
         "logout" => cli_logout(&args[1..]),
         "accounts" => cli_accounts(&args[1..]),
         "switch" => cli_switch(&args[1..]),
+        "baseurl" => cli_baseurl(&args[1..]),
         "providers" => cli_providers(),
         "help" | "--help" | "-h" => cli_help(),
         other => {
@@ -127,6 +160,18 @@ fn cli_json() -> i32 {
     }
 }
 
+/// 本机网关（magpie）在本机没有凭据 / 账号可管：给出对应提示并返回退出码。
+fn reject_local(id: ProviderId, what: &str) -> Option<i32> {
+    (id.credential_kind() == CredentialKind::Local).then(|| {
+        eprintln!(
+            "{} 是本机网关，无需{what}：`quota-bar enable {}` 启用，`quota-bar json` 看它的账号额度",
+            id.display_name(),
+            id.as_str()
+        );
+        2
+    })
+}
+
 fn cli_setkey(args: &[String]) -> i32 {
     let Some(id_str) = args.first() else {
         eprintln!("用法：quota-bar setkey <id> <key> | <id> --delete");
@@ -136,6 +181,9 @@ fn cli_setkey(args: &[String]) -> i32 {
         eprintln!("未知 provider `{id_str}`；`quota-bar providers` 查看列表");
         return 2;
     };
+    if let Some(code) = reject_local(id, " API key") {
+        return code;
+    }
     let mut settings = Settings::load();
     match args.get(1).map(|s| s.as_str()) {
         Some("--delete") => {
@@ -146,7 +194,7 @@ fn cli_setkey(args: &[String]) -> i32 {
                     removed += 1;
                 }
             }
-            settings.save();
+            warn_if_not_saved(settings.save());
             println!("已删除 {} 的 {removed} 个账号", id.display_name());
             0
         }
@@ -159,17 +207,24 @@ fn cli_setkey(args: &[String]) -> i32 {
                 );
                 return 2;
             }
+            let key = match secret_from_arg(key) {
+                Ok(key) => key,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            };
             // 覆盖为**唯一账号**（多账号请用 addaccount）。
             let mut settings = Settings::load();
             let result = (|| {
                 for acc in settings.accounts(id).to_vec() {
                     accounts::remove(&mut settings, id, &acc.id)?;
                 }
-                accounts::add(&mut settings, id, "", key)
+                accounts::add(&mut settings, id, "", &key)
             })();
             match result {
                 Ok(acc_id) => {
-                    settings.save();
+                    warn_if_not_saved(settings.save());
                     println!("已保存 {} 的 API key（账号 {acc_id}，已启用）", id.display_name());
                     0
                 }
@@ -197,6 +252,9 @@ fn cli_addaccount(args: &[String]) -> i32 {
         eprintln!("未知 provider `{id_str}`；`quota-bar providers` 查看列表");
         return 2;
     };
+    if let Some(code) = reject_local(id, "账号") {
+        return code;
+    }
     if id.credential_kind() == CredentialKind::OAuth {
         eprintln!(
             "{} 用浏览器登录（quota-bar login {}），不走 API key/Cookie",
@@ -206,10 +264,17 @@ fn cli_addaccount(args: &[String]) -> i32 {
         return 2;
     }
     let label = args.get(2).map(|s| s.as_str()).unwrap_or("");
+    let secret = match secret_from_arg(secret) {
+        Ok(secret) => secret,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
     let mut settings = Settings::load();
-    match accounts::add(&mut settings, id, label, secret) {
+    match accounts::add(&mut settings, id, label, &secret) {
         Ok(acc_id) => {
-            settings.save();
+            warn_if_not_saved(settings.save());
             println!("已添加 {} 账号 {acc_id}（已启用）", id.display_name());
             0
         }
@@ -230,6 +295,9 @@ fn cli_rmaccount(args: &[String]) -> i32 {
         eprintln!("未知 provider `{id_str}`；`quota-bar providers` 查看列表");
         return 2;
     };
+    if let Some(code) = reject_local(id, "账号") {
+        return code;
+    }
     let mut settings = Settings::load();
     let list = accounts::list(&settings, id);
     if list.is_empty() {
@@ -250,7 +318,7 @@ fn cli_rmaccount(args: &[String]) -> i32 {
     };
     match accounts::remove(&mut settings, id, &acc.id) {
         Ok(()) => {
-            settings.save();
+            warn_if_not_saved(settings.save());
             println!(
                 "已移除 {} 账号 {}",
                 id.display_name(),
@@ -276,6 +344,9 @@ fn cli_setcookie(args: &[String]) -> i32 {
         eprintln!("未知 provider `{id_str}`；`quota-bar providers` 查看列表");
         return 2;
     };
+    if let Some(code) = reject_local(id, " Cookie") {
+        return code;
+    }
     match args.get(1).map(|s| s.as_str()) {
         Some("--delete") => {
             let mut settings = Settings::load();
@@ -285,7 +356,7 @@ fn cli_setcookie(args: &[String]) -> i32 {
                     removed += 1;
                 }
             }
-            settings.save();
+            warn_if_not_saved(settings.save());
             println!("已删除 {} 的 {removed} 个账号", id.display_name());
             0
         }
@@ -298,16 +369,23 @@ fn cli_setcookie(args: &[String]) -> i32 {
                 );
                 return 2;
             }
+            let cookie = match secret_from_arg(cookie) {
+                Ok(cookie) => cookie,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            };
             let mut settings = Settings::load();
             let result = (|| {
                 for acc in settings.accounts(id).to_vec() {
                     accounts::remove(&mut settings, id, &acc.id)?;
                 }
-                accounts::add(&mut settings, id, "", cookie)
+                accounts::add(&mut settings, id, "", &cookie)
             })();
             match result {
                 Ok(acc_id) => {
-                    settings.save();
+                    warn_if_not_saved(settings.save());
                     println!("已保存 {} 的平台 Cookie（账号 {acc_id}，已启用）", id.display_name());
                     0
                 }
@@ -335,7 +413,7 @@ fn cli_toggle(args: &[String], enabled: bool) -> i32 {
     };
     let mut settings = Settings::load();
     settings.set_enabled(id, enabled);
-    settings.save();
+    warn_if_not_saved(settings.save());
     println!(
         "{} {}",
         id.display_name(),
@@ -349,6 +427,9 @@ fn cli_login(args: &[String]) -> i32 {
         eprintln!("用法：quota-bar login <id>（antigravity / chatgpt / mimo / mimo-sg / step）");
         return 2;
     };
+    if let Some(code) = reject_local(id, "登录") {
+        return code;
+    }
     match if id.credential_kind() == CredentialKind::Cookie {
         browser_login::login_blocking(id)
     } else { oauth::login_blocking(id) } {
@@ -356,17 +437,16 @@ fn cli_login(args: &[String]) -> i32 {
             // Some 显示集模式：新登录的活动账号并入显示集（否则未勾选=不显示）。
             let mut settings = Settings::load();
             settings.set_enabled(id, true);
-            if settings.display_accounts.is_some() {
-                if let Some(active) = oauth::list_accounts(id)
+            if settings.display_accounts.is_some()
+                && let Some(active) = oauth::list_accounts(id)
                     .iter()
                     .find(|a| a.active)
                     .map(|a| a.id.clone())
                 {
                     accounts::set_visible(&mut settings, id, &active, true);
-                    settings.save();
+                    warn_if_not_saved(settings.save());
                 }
-            }
-            settings.save();
+            warn_if_not_saved(settings.save());
             println!("{} 登录成功", id.display_name());
             0
         }
@@ -388,6 +468,9 @@ fn cli_switch(args: &[String]) -> i32 {
         eprintln!("未知 provider `{pid_str}`；`quota-bar providers` 查看列表");
         return 2;
     };
+    if let Some(code) = reject_local(pid, "活动账号") {
+        return code;
+    }
     let list = oauth::list_accounts(pid);
     if list.is_empty() {
         eprintln!("{} 暂无账号", pid.display_name());
@@ -422,11 +505,50 @@ fn cli_switch(args: &[String]) -> i32 {
     }
 }
 
+/// 设置自建网关地址（`workbuddy`）：`quota-bar baseurl <url>`，`--delete` 还原默认。
+fn cli_baseurl(args: &[String]) -> i32 {
+    let Some(value) = args.first().map(|s| s.as_str()) else {
+        eprintln!(
+            "用法：quota-bar baseurl <url> | --delete（默认 {}）",
+            crate::providers::workbuddy::DEFAULT_BASE_URL
+        );
+        return 2;
+    };
+    let mut settings = Settings::load();
+    if value == "--delete" {
+        settings.workbuddy_base_url.clear();
+        warn_if_not_saved(settings.save());
+        println!(
+            "网关地址已还原默认：{}",
+            crate::providers::workbuddy::DEFAULT_BASE_URL
+        );
+        return 0;
+    }
+    let url = value.trim().trim_end_matches('/');
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        eprintln!("地址必须以 http:// 或 https:// 开头");
+        return 2;
+    }
+    settings.workbuddy_base_url = url.to_string();
+    warn_if_not_saved(settings.save());
+    println!("网关地址 → {url}");
+    if crate::providers::workbuddy::is_plaintext_remote(url) {
+        eprintln!(
+            "警告：这是明文 HTTP 地址，面板 api_key 会以 Bearer 明文过网。\n\
+             请仅在可信局域网使用；安全要求高时给网关启用 TLS（https://）或走 SSH 隧道。"
+        );
+    }
+    0
+}
+
 fn cli_logout(args: &[String]) -> i32 {
     let Some(id) = args.first().and_then(|s| ProviderId::parse(s)) else {
         eprintln!("用法：quota-bar logout <id>");
         return 2;
     };
+    if let Some(code) = reject_local(id, "登出") {
+        return code;
+    }
     match oauth::logout(id) {
         Ok(()) => {
             println!("{} 已登出", id.display_name());
@@ -445,6 +567,9 @@ fn cli_accounts(args: &[String]) -> i32 {
         eprintln!("用法：quota-bar accounts <id>");
         return 2;
     };
+    if let Some(code) = reject_local(id, "账号") {
+        return code;
+    }
     let settings = Settings::load();
     let list = accounts::list(&settings, id);
     if list.is_empty() {
@@ -482,6 +607,10 @@ fn cli_providers() -> i32 {
                 "API key（setkey/addaccount）· 环境变量 {}",
                 id.env_key_names().first().copied().unwrap_or("-")
             ),
+            CredentialKind::Local => format!(
+                "本机网关（无需凭据；quota-bar enable {}）· 环境变量 MAGPIE_BASE_URL",
+                id.as_str()
+            ),
         };
         println!("{:<14} {:<20} {note}", id.as_str(), id.display_name());
     }
@@ -496,15 +625,17 @@ fn cli_help() -> i32 {
          \x20 quota-bar                    启动（任务栏内嵌条 + 托盘）\n\
          \x20 quota-bar json               抓一轮并打印 JSON\n\
          \x20 quota-bar providers          列出 provider id（含凭据形态）\n\
-         \x20 quota-bar setkey <id> <key>  设置 API key（覆盖为唯一账号并启用）\n\
-         \x20 quota-bar setcookie <id> <cookie>   设置平台 Cookie（同上，覆盖为唯一账号）\n\
-         \x20 quota-bar addaccount <id> <key|cookie> [账号名]   追加账号（多账号）\n\
+         \x20 quota-bar setkey <id> <key>  设置 API key（覆盖为唯一账号并启用；`-` = 从 stdin 读）\n\
+         \x20 quota-bar setcookie <id> <cookie>   设置平台 Cookie（同上；`-` = 从 stdin 读）\n\
+         \x20 quota-bar addaccount <id> <key|cookie> [账号名]   追加账号（`-` = 从 stdin 读）\n\
          \x20 quota-bar rmaccount <id> <账号id|前缀>           移除账号\n\
          \x20 quota-bar setkey|setcookie <id> --delete         删除该 provider 全部账号\n\
          \x20 quota-bar enable <id> / disable <id>\n\
+         \x20 quota-bar enable magpie      启用本机 magpie 网关额度（无需凭据；地址可用 MAGPIE_BASE_URL 覆盖）\n\
          \x20 quota-bar login <id> / logout <id>   OAuth 登录（antigravity / chatgpt，codex 兼容）\n\
          \x20 quota-bar accounts <id>      列出账号（* = 活动账号）\n\
          \x20 quota-bar switch <id> <aid>  切换活动账号（aid 可用唯一前缀）\n\
+         \x20 quota-bar baseurl <url>      设置自建网关地址（workbuddy，默认 192.168.1.68:7863）\n\
          \n\
          菜单：托盘/条右键 →「供应商管理」（只列已添加的，逐账号勾选显示）\n\
          \x20     「添加供应商」（全部供应商；点开＝再加一个账号 / 登录）。\n\

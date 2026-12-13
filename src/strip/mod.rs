@@ -27,15 +27,15 @@
 //! - 设置变更统一走 `App::commit`：`settings.write()` → `save()`（写盘）→
 //!   `poll.kick()` → `store.mark_dirty()`（poll 每轮从磁盘重载，只改内存不写盘会被覆盖）。
 
-mod geometry;
-mod graphite;
 mod docking;
 mod dragging;
+mod geometry;
+mod graphite;
 mod layout;
 mod logos;
 mod menu;
-mod panel;
 mod paint;
+mod panel;
 mod prompt;
 mod tray;
 
@@ -43,15 +43,14 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
-use windows::core::{PCWSTR, w};
 use windows::Win32::Foundation::{
     COLORREF, HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt,
-    CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DeleteDC, DeleteObject, EndPaint,
-    FillRect, GetDC, HDC, HGDIOBJ, InvalidateRect, MonitorFromPoint, MonitorFromWindow,
-    PAINTSTRUCT, ROP_CODE, ReleaseDC, SelectObject, MONITOR_DEFAULTTONEAREST,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DeleteDC,
+    DeleteObject, EndPaint, FillRect, GetDC, HDC, HGDIOBJ, InvalidateRect,
+    MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromWindow, PAINTSTRUCT, ROP_CODE,
+    ReleaseDC, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
 use windows::Win32::System::Registry::{
@@ -61,29 +60,32 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW, GetParent, GetWindowLongPtrW,
-    GWL_EXSTYLE, GWL_STYLE, HICON, HMENU, IDC_ARROW, IsWindow, IsWindowVisible, KillTimer,
-    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_COLORKEY, LoadCursorW, MSG, PostMessageW,
-    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SET_WINDOW_POS_FLAGS,
-    SetLayeredWindowAttributes, SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SW_HIDE, SW_SHOWNA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
-    TranslateMessage, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION,
-    WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_CAPTURECHANGED, WM_CANCELMODE, WM_PAINT, WM_QUERYENDSESSION, WM_RBUTTONUP,
-    WM_SETTINGCHANGE, WM_TIMER, WINDOW_EX_STYLE, WNDCLASS_STYLES, WNDCLASSEXW, WS_CHILD,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    DispatchMessageW, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos, GetMessageW, GetParent,
+    GetWindowLongPtrW, HICON, HMENU, IDC_ARROW, IsWindow, IsWindowVisible, KillTimer,
+    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_COLORKEY, LoadCursorW, MSG, PostMessageW, PostQuitMessage,
+    RegisterClassExW, RegisterWindowMessageW, SET_WINDOW_POS_FLAGS, SPI_GETWORKAREA, SW_HIDE,
+    SW_SHOWNA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetLayeredWindowAttributes, SetParent, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
+    WINDOW_EX_STYLE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_PAINT, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASS_STYLES,
+    WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
+use windows::core::{PCWSTR, w};
 
 use crate::config::{Settings, StripStyle, should_show_on};
 use crate::model::{CredentialKind, ProviderId, ProviderSnapshot};
 use crate::poll::{PollHandle, SnapshotStore};
 use crate::theme;
 use geometry::{
-    BASE_DPI, CHIP_BAR_H, CHIP_BAR_W, CHIP_COL_GAP, CHIP_GAP, CHIP_PAD_X, CHIP_ROW_H,
-    CHIP_TILE_GAP, DOT, DOT_GAP, GAP_TRAY, GRACE_SECS, LEFT_INSET, LOGO_PAD, MARGIN_X,
-    MIN_STRIP_HEIGHT, MIN_STRIP_WIDTH, NAME_FONT_PT, OVERFLOW_PILL_MIN, PILL_FONT_PT, PILL_PAD,
-    SEP_TEXT, STRIP_HEIGHT, TILE, Metrics, enumerate_taskbars, find_primary_taskbar, hi, hw,
-    monitor_work_area, strip_placement_in_taskbar, taskbar_client_geometry, width_budget,
+    BADGE_FONT_PCT, BADGE_GAP, BASE_DPI, CHIP_BAR_H, CHIP_BAR_W, CHIP_COL_GAP, CHIP_GAP,
+    CHIP_GROUP_GAP, CHIP_PAD_X, CHIP_ROW_H, CHIP_TILE_GAP, DOT, DOT_GAP, GAP_TRAY, GRACE_SECS,
+    LEFT_INSET, LOGO_PAD, MARGIN_X, MIN_STRIP_HEIGHT, MIN_STRIP_WIDTH, Metrics, NAME_FONT_PT,
+    OVERFLOW_PILL_MIN, PILL_FONT_PT, PILL_PAD, SEP_TEXT, STRIP_HEIGHT, TILE, enumerate_taskbars,
+    find_primary_taskbar, hi, hw, monitor_work_area, strip_placement_in_taskbar,
+    taskbar_client_geometry, width_budget,
 };
 use layout::{SegmentText, StripLayout};
 use menu::MenuCmd;
@@ -142,6 +144,8 @@ struct StripInstance {
     /// 按 (DPI × 字号档) 创建的字体；实例销毁/字号变化时 DeleteObject 重建。
     name_font: i64,
     pill_font: i64,
+    /// 徽标字体（账号/池小标签，比正文小一号）。
+    badge_font: i64,
     /// 上次 SetParent 失败错误码（0 = 成功）；抑制每秒重复写日志。
     embed_fail_logged: u32,
 }
@@ -150,7 +154,11 @@ impl StripInstance {
     fn new(taskbar: isize) -> Self {
         Self {
             taskbar,
-            provider: None, position: None, lane: None, drag_preview: false, drag_place: None,
+            provider: None,
+            position: None,
+            lane: None,
+            drag_preview: false,
+            drag_place: None,
             hwnd: 0,
             dpi: BASE_DPI,
             embedded: false,
@@ -160,6 +168,7 @@ impl StripInstance {
             layout_height: 0,
             name_font: 0,
             pill_font: 0,
+            badge_font: 0,
             embed_fail_logged: 0,
         }
     }
@@ -178,17 +187,198 @@ pub(crate) struct Content {
     pub show_all_monitors: bool,
     /// 条视觉样式（chips / text），决定 `build_segments` 走哪个分支。
     pub style: StripStyle,
+    /// 模块（账号×池）显示顺序（`Settings::group_order` 快照，compute_layout
+    /// 排模块段用）。
+    pub group_order: Vec<String>,
     pub any_enabled: bool,
     pub any_content: bool,
     pub in_grace: bool,
 }
 
-fn screen_content(content: &Content, settings: &Settings, device: &str, available: &[String]) -> Content {
+impl Default for Content {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            low_threshold: 10,
+            text_pct: crate::config::DEFAULT_TEXT_PCT,
+            dock_left: false,
+            strip_visible: true,
+            show_all_monitors: true,
+            style: StripStyle::default(),
+            group_order: Vec::new(),
+            any_enabled: false,
+            any_content: false,
+            in_grace: false,
+        }
+    }
+}
+
+/// 单条任务栏的本地内容投影（纯函数）：
+/// - **供应商级路由**：`provider_positions` 把供应商钉到别的**可用**显示器 →
+///   该行从这条条上剔除（目标显示器不可用 → 保留在所有条上）；
+/// - **模块级路由**（Antigravity 账号×池）：`group_positions` 同款语义逐池
+///   筛——钉到本设备的池保留、钉到别的可用显示器的池剔除；账号的全部池
+///   都被剔除 → 整行（含余额段）从这条条上剔除；
+/// - 行序按 `provider_order`；`any_enabled` / `any_content` 重算。
+fn screen_content(
+    content: &Content,
+    settings: &Settings,
+    device: &str,
+    available: &[String],
+) -> Content {
     let mut local = content.clone();
-    local.rows.retain(|row| settings.provider_positions.get(row.provider.as_str())
-        .filter(|pos| available.contains(&pos.device)).is_none_or(|pos| pos.device == device));
+    // magpie 的每个账号都是独立格：默认按稳定账号序轮流分配到可用显示器，
+    // 避免同一账号在双屏重复；用户拖拽钉屏后以显式位置覆盖默认分配。
+    let primary_device = find_primary_taskbar()
+        .and_then(|tb| geometry::monitor_device_of(tb).map(|(device, _)| device));
+    let mut magpie_route_devices = available
+        .iter()
+        .filter(|candidate| {
+            let is_primary = primary_device.as_deref() == Some(candidate.as_str());
+            should_show_on(
+                &settings.display_devices,
+                candidate,
+                is_primary,
+                settings.show_all_monitors,
+            ) || settings
+                .group_positions
+                .values()
+                .any(|position| &position.device == *candidate)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    magpie_route_devices.sort_by_key(|candidate| {
+        primary_device.as_deref() != Some(candidate.as_str())
+    });
+    if magpie_route_devices.is_empty() {
+        magpie_route_devices.extend(available.iter().take(1).cloned());
+    }
+    let mut magpie_rows = content
+        .rows
+        .iter()
+        .filter(|row| {
+            row.provider == ProviderId::Magpie
+                && row
+                    .brand
+                    .as_deref()
+                    .is_some_and(crate::providers::magpie::is_codex_brand)
+        })
+        .map(|row| row.row_key.clone())
+        .collect::<Vec<_>>();
+    magpie_rows.sort();
+    let magpie_devices = magpie_rows
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, row_key)| {
+            magpie_route_devices
+                .get(index % magpie_route_devices.len().max(1))
+                .map(|target| (row_key, target.clone()))
+        })
+        .collect::<std::collections::HashMap<_, _>>();
+    let mut magpie_brands = content
+        .rows
+        .iter()
+        .filter(|row| row.provider == ProviderId::Magpie)
+        .filter_map(|row| row.brand.as_deref())
+        .filter(|brand| !crate::providers::magpie::is_codex_brand(brand))
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    magpie_brands.sort();
+    magpie_brands.dedup();
+    let magpie_brand_devices = magpie_brands
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, brand)| {
+            magpie_route_devices
+                .get(index % magpie_route_devices.len().max(1))
+                .map(|target| (brand, target.clone()))
+        })
+        .collect::<std::collections::HashMap<_, _>>();
+    local.rows.retain(|row| {
+        // magpie 子模块由品牌/账号位置路由；不再受供应商级位置约束。
+        if row.provider == ProviderId::Magpie && row.brand.is_some() {
+            return true;
+        }
+        settings
+            .provider_positions
+            .get(row.provider.as_str())
+            .filter(|pos| available.contains(&pos.device))
+            .is_none_or(|pos| pos.device == device)
+    });
+    // 模块级路由：逐池筛 + 全池被剔的行整行剔除（含余额段——模块是整体）。
+    local.rows.retain_mut(|row| {
+        if row.groups.is_empty() {
+            return true;
+        }
+        row.groups.retain(|g| {
+            let key = crate::config::group_module_key(&row.row_key, &g.id);
+            settings
+                .group_positions
+                .get(&key)
+                .filter(|pos| available.contains(&pos.device))
+                .is_none_or(|pos| pos.device == device)
+        });
+        if row.groups.is_empty() {
+            return false;
+        }
+        let (r, w, m) = crate::model::project_groups_top(&row.groups);
+        row.rolling = r;
+        row.weekly = w;
+        row.monthly = m;
+        true
+    });
+    // magpie 每账号独立路由；旧版品牌级钉屏键仍作为兼容回退。
+    local.rows.retain(|row| {
+        if row.provider != ProviderId::Magpie {
+            return true;
+        }
+        let Some(brand) = row.brand.as_deref() else {
+            return true;
+        };
+        let legacy = crate::config::group_module_key("magpie", brand);
+        let provider_position = settings
+            .provider_positions
+            .get(ProviderId::Magpie.as_str())
+            .filter(|position| available.contains(&position.device));
+        if crate::providers::magpie::is_codex_brand(brand) {
+            let key = crate::config::group_module_key("magpie", &row.row_key);
+            let explicit = settings
+                .group_positions
+                .get(&key)
+                .or_else(|| settings.group_positions.get(&legacy))
+                .filter(|pos| available.contains(&pos.device));
+            match explicit {
+                Some(position) => position.device == device,
+                None if provider_position.is_some() => {
+                    provider_position.is_some_and(|position| position.device == device)
+                }
+                None => magpie_devices
+                    .get(&row.row_key)
+                    .is_none_or(|target| target == device),
+            }
+        } else {
+            let explicit = settings
+                .group_positions
+                .get(&legacy)
+                .filter(|pos| available.contains(&pos.device));
+            match explicit {
+                Some(position) => position.device == device,
+                None if provider_position.is_some() => {
+                    provider_position.is_some_and(|position| position.device == device)
+                }
+                None => magpie_brand_devices
+                    .get(brand)
+                    .is_none_or(|target| target == device),
+            }
+        }
+    });
     let order = settings.ordered_providers();
-    local.rows.sort_by_key(|row| order.iter().position(|p| *p == row.provider).unwrap_or(usize::MAX));
+    local.rows.sort_by_key(|row| {
+        order
+            .iter()
+            .position(|p| *p == row.provider)
+            .unwrap_or(usize::MAX)
+    });
     local.any_enabled = !local.rows.is_empty();
     local.any_content = local.rows.iter().any(|r| r.has_data() || r.error.is_some());
     local
@@ -274,6 +464,10 @@ pub struct App {
     press_closed: AtomicBool,
     drag: Mutex<Option<dragging::DragState>>,
     docking_revision: std::sync::atomic::AtomicU64,
+    /// 「启用 ∩ 已添加」缓存：(配置代次, provider 列表)。
+    /// 该集合要读 keyring（每账号一次 CredRead，OAuth 类还要解析会话 JSON），
+    /// 不能在 1s 心跳里每秒重算一次（见 `content()`）。
+    display_cache: Mutex<(u64, Vec<ProviderId>)>,
 }
 
 impl App {
@@ -284,33 +478,71 @@ impl App {
     }
 
     fn sync_monitor_anchors(&self) {
-        let native = enumerate_taskbars(true).into_iter().filter_map(|tb|
-            geometry::monitor_device_of(tb).map(|(device,_)| device)).collect::<Vec<_>>();
-        let missing = geometry::display_dock_bounds().into_iter()
-            .filter(|(device,_,_)| !native.contains(device)).collect::<Vec<_>>();
+        let native = enumerate_taskbars(true)
+            .into_iter()
+            .filter_map(|tb| geometry::monitor_device_of(tb).map(|(device, _)| device))
+            .collect::<Vec<_>>();
+        let missing = geometry::display_dock_bounds()
+            .into_iter()
+            .filter(|(device, _, _)| !native.contains(device))
+            .collect::<Vec<_>>();
         let removed = {
             let mut anchors = self.monitor_anchors.lock().unwrap();
             let mut removed = Vec::new();
             anchors.retain(|anchor| {
                 let keep = geometry::monitor_device_of(hw(*anchor))
-                    .is_some_and(|(device,_)| missing.iter().any(|(name,_,_)| name == &device));
-                if !keep { removed.push(*anchor); }
+                    .is_some_and(|(device, _)| missing.iter().any(|(name, _, _)| name == &device));
+                if !keep {
+                    removed.push(*anchor);
+                }
                 keep
             });
             removed
         };
-        for anchor in removed { unsafe { let _ = DestroyWindow(hw(anchor)); } }
+        for anchor in removed {
+            unsafe {
+                let _ = DestroyWindow(hw(anchor));
+            }
+        }
         for (device, rect, _) in missing {
-            let existing = self.monitor_anchors.lock().unwrap().iter().copied()
-                .find(|anchor| geometry::monitor_device_of(hw(*anchor)).is_some_and(|(name,_)| name == device));
+            let existing = self
+                .monitor_anchors
+                .lock()
+                .unwrap()
+                .iter()
+                .copied()
+                .find(|anchor| {
+                    geometry::monitor_device_of(hw(*anchor)).is_some_and(|(name, _)| name == device)
+                });
             if let Some(anchor) = existing {
-                unsafe { let _ = SetWindowPos(hw(anchor), HWND::default(), rect.left, rect.bottom-72,
-                    rect.right-rect.left,72,SET_WINDOW_POS_FLAGS(SWP_NOACTIVATE.0|SWP_NOZORDER.0)); }
+                unsafe {
+                    let _ = SetWindowPos(
+                        hw(anchor),
+                        HWND::default(),
+                        rect.left,
+                        rect.bottom - 72,
+                        rect.right - rect.left,
+                        72,
+                        SET_WINDOW_POS_FLAGS(SWP_NOACTIVATE.0 | SWP_NOZORDER.0),
+                    );
+                }
             } else {
-                let anchor = unsafe { CreateWindowExW(WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0|WS_EX_NOACTIVATE.0),
-                    w!("STATIC"),w!("QuotaBarMonitorAnchor"),WS_POPUP,
-                    rect.left,rect.bottom-72,rect.right-rect.left,72,HWND::default(),HMENU::default(),
-                    HINSTANCE(GetModuleHandleW(PCWSTR::null()).unwrap().0),None) };
+                let anchor = unsafe {
+                    CreateWindowExW(
+                        WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0),
+                        w!("STATIC"),
+                        w!("QuotaBarMonitorAnchor"),
+                        WS_POPUP,
+                        rect.left,
+                        rect.bottom - 72,
+                        rect.right - rect.left,
+                        72,
+                        HWND::default(),
+                        HMENU::default(),
+                        HINSTANCE(GetModuleHandleW(PCWSTR::null()).unwrap().0),
+                        None,
+                    )
+                };
                 if let Ok(anchor) = anchor {
                     self.monitor_anchors.lock().unwrap().push(hi(anchor));
                     crate::dblog::log(&format!("strip: fallback notification area for {device}"));
@@ -342,6 +574,8 @@ impl App {
             press_closed: AtomicBool::new(false),
             drag: Mutex::new(None),
             docking_revision: std::sync::atomic::AtomicU64::new(0),
+            // 初值用 u64::MAX：第一次 content() 必定重算（真实代次从 0 起）。
+            display_cache: Mutex::new((u64::MAX, Vec::new())),
         }
     }
 
@@ -369,9 +603,21 @@ impl App {
                 s.clone(),
             )
         };
-        let enabled = crate::providers::display_list(&snap);
-        let rows = self.store.rows(&enabled).into_iter()
-            .map(|r| snap.display_mode(r.provider).project(r)).collect::<Vec<_>>();
+        let enabled = {
+            let generation = self.store.config_generation();
+            let mut cache = self.display_cache.lock().unwrap();
+            if cache.0 != generation {
+                cache.1 = crate::providers::display_list(&snap);
+                cache.0 = generation;
+            }
+            cache.1.clone()
+        };
+        let rows = self
+            .store
+            .rows(&enabled)
+            .into_iter()
+            .map(|r| snap.display_mode(r.provider).project(r))
+            .collect::<Vec<_>>();
         let any_enabled = !enabled.is_empty();
         let any_content = rows.iter().any(|r| r.has_data() || r.error.is_some());
         let in_grace = self.started.elapsed() < Duration::from_secs(GRACE_SECS);
@@ -383,6 +629,7 @@ impl App {
             strip_visible,
             show_all_monitors,
             style,
+            group_order: snap.group_order.clone(),
             any_enabled,
             any_content,
             in_grace,
@@ -453,8 +700,10 @@ impl App {
             app.helper.store(hi(helper) as i32, Ordering::Relaxed);
 
             // Explorer 每次（重）建任务栏都会广播这条注册消息。
-            app.wm_taskbar_created
-                .store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
+            app.wm_taskbar_created.store(
+                RegisterWindowMessageW(w!("TaskbarCreated")),
+                Ordering::Relaxed,
+            );
 
             app.add_tray_icon();
             let _ = SetTimer(helper, TICK_TIMER, 1000, None);
@@ -500,22 +749,64 @@ impl App {
         if self.shutting_down.load(Ordering::Acquire) {
             return;
         }
-        if self.drag.lock().unwrap().as_ref().is_some_and(|d| d.active) { return; }
+        if self.drag.lock().unwrap().as_ref().is_some_and(|d| d.active) {
+            return;
+        }
         let settings = self.settings.read().unwrap().clone();
         let primary = find_primary_taskbar().map(hi);
         self.sync_monitor_anchors();
         let all = self.available_taskbars();
-        let mut desired: Vec<(isize, Option<ProviderId>)> = all.iter().filter(|tb| {
-            let (device, is_primary) = geometry::monitor_device_of(**tb)
-                .unwrap_or_else(|| (String::new(), primary == Some(hi(**tb))));
-            should_show_on(&settings.display_devices, &device, is_primary, settings.show_all_monitors)
-        }).map(|tb| (hi(*tb), None)).collect();
+        let mut desired: Vec<(isize, Option<ProviderId>)> = all
+            .iter()
+            .filter(|tb| {
+                let (device, is_primary) = geometry::monitor_device_of(**tb)
+                    .unwrap_or_else(|| (String::new(), primary == Some(hi(**tb))));
+                should_show_on(
+                    &settings.display_devices,
+                    &device,
+                    is_primary,
+                    settings.show_all_monitors,
+                )
+            })
+            .map(|tb| (hi(*tb), None))
+            .collect();
         for (key, position) in &settings.provider_positions {
-            let Some(provider) = ProviderId::parse(key) else { continue };
-            if !settings.is_enabled(provider) { continue; }
-            if let Some(taskbar) = all.iter().find(|tb|
-                geometry::monitor_device_of(**tb).is_some_and(|(device, _)| device == position.device)) {
-                if !desired.contains(&(hi(*taskbar), None)) { desired.push((hi(*taskbar), None)); }
+            let Some(provider) = ProviderId::parse(key) else {
+                continue;
+            };
+            if !settings.is_enabled(provider) {
+                continue;
+            }
+            if let Some(taskbar) = all.iter().find(|tb| {
+                geometry::monitor_device_of(**tb)
+                    .is_some_and(|(device, _)| device == position.device)
+            }) && !desired.contains(&(hi(*taskbar), None))
+            {
+                desired.push((hi(*taskbar), None));
+            }
+        }
+        // 模块（账号×池）钉住的显示器同样要保证有条（键前缀 = row_key 的
+        // provider 段，如 `antigravity:xxx#gemini` → `antigravity`）。
+        for (key, position) in &settings.group_positions {
+            let provider_key = key
+                .split('#')
+                .next()
+                .unwrap_or("")
+                .split(':')
+                .next()
+                .unwrap_or("");
+            let Some(provider) = ProviderId::parse(provider_key) else {
+                continue;
+            };
+            if !settings.is_enabled(provider) {
+                continue;
+            }
+            if let Some(taskbar) = all.iter().find(|tb| {
+                geometry::monitor_device_of(**tb)
+                    .is_some_and(|(device, _)| device == position.device)
+            }) && !desired.contains(&(hi(*taskbar), None))
+            {
+                desired.push((hi(*taskbar), None));
             }
         }
         let removed = {
@@ -524,12 +815,18 @@ impl App {
             let mut kept = Vec::new();
             for inst in insts.drain(..) {
                 let dead = inst.hwnd != 0 && !unsafe { IsWindow(hw(inst.hwnd)) }.as_bool();
-                if dead || !desired.contains(&(inst.taskbar, inst.provider)) { removed.push(inst); }
-                else { kept.push(inst); }
+                if dead || !desired.contains(&(inst.taskbar, inst.provider)) {
+                    removed.push(inst);
+                } else {
+                    kept.push(inst);
+                }
             }
             *insts = kept;
             for &(taskbar, provider) in &desired {
-                if !insts.iter().any(|i| (i.taskbar, i.provider) == (taskbar, provider)) {
+                if !insts
+                    .iter()
+                    .any(|i| (i.taskbar, i.provider) == (taskbar, provider))
+                {
                     let mut inst = StripInstance::new(taskbar);
                     inst.provider = provider;
                     insts.push(inst);
@@ -537,10 +834,16 @@ impl App {
             }
             removed
         };
-        for mut inst in removed { destroy_instance_window(&mut inst); }
+        for mut inst in removed {
+            destroy_instance_window(&mut inst);
+        }
         let need = {
             let insts = self.instances.lock().unwrap();
-            insts.iter().filter(|i| i.hwnd == 0).map(|i| (i.taskbar, i.provider)).collect::<Vec<_>>()
+            insts
+                .iter()
+                .filter(|i| i.hwnd == 0)
+                .map(|i| (i.taskbar, i.provider))
+                .collect::<Vec<_>>()
         };
         let mut failures = 0u32;
         for (taskbar, provider) in need {
@@ -548,16 +851,21 @@ impl App {
                 Some(mut inst) => {
                     inst.provider = provider;
                     let mut insts = self.instances.lock().unwrap();
-                    if let Some(slot) = insts.iter_mut().find(|i|
-                        i.taskbar == taskbar && i.provider == provider && i.hwnd == 0) { *slot = inst; }
-                    else { insts.push(inst); }
+                    if let Some(slot) = insts
+                        .iter_mut()
+                        .find(|i| i.taskbar == taskbar && i.provider == provider && i.hwnd == 0)
+                    {
+                        *slot = inst;
+                    } else {
+                        insts.push(inst);
+                    }
                 }
                 None => failures += 1,
             }
         }
         if failures > 0 {
             let n = self.recreate_attempts.fetch_add(1, Ordering::Relaxed) + 1;
-            if n == 1 || n % 10 == 0 {
+            if n == 1 || n.is_multiple_of(10) {
                 crate::dblog::log(&format!(
                     "strip: {failures} instance create attempt(s) failed (#{n}); retry via helper timer"
                 ));
@@ -715,9 +1023,13 @@ impl App {
                     let changed = inst.embedded;
                     inst.embedded = false;
                     if changed {
-                        let font_dpi=inst.dpi;
-                        recreate_fonts(inst,font_dpi,self.text_pct.load(Ordering::Relaxed) as u32);
-                        inst.layout_valid=false;
+                        let font_dpi = inst.dpi;
+                        recreate_fonts(
+                            inst,
+                            font_dpi,
+                            self.text_pct.load(Ordering::Relaxed) as u32,
+                        );
+                        inst.layout_valid = false;
                     }
                 }
                 continue;
@@ -741,9 +1053,13 @@ impl App {
                     let changed = inst.embedded;
                     inst.embedded = false;
                     if changed {
-                        let font_dpi=inst.dpi;
-                        recreate_fonts(inst,font_dpi,self.text_pct.load(Ordering::Relaxed) as u32);
-                        inst.layout_valid=false;
+                        let font_dpi = inst.dpi;
+                        recreate_fonts(
+                            inst,
+                            font_dpi,
+                            self.text_pct.load(Ordering::Relaxed) as u32,
+                        );
+                        inst.layout_valid = false;
                     }
                 }
             }
@@ -755,9 +1071,13 @@ impl App {
                     let changed = inst.embedded != ok;
                     inst.embedded = ok;
                     if changed {
-                        let font_dpi=inst.dpi;
-                        recreate_fonts(inst,font_dpi,self.text_pct.load(Ordering::Relaxed) as u32);
-                        inst.layout_valid=false;
+                        let font_dpi = inst.dpi;
+                        recreate_fonts(
+                            inst,
+                            font_dpi,
+                            self.text_pct.load(Ordering::Relaxed) as u32,
+                        );
+                        inst.layout_valid = false;
                     }
                     if ok {
                         inst.embed_fail_logged = 0;
@@ -833,7 +1153,11 @@ impl App {
         unsafe {
             let _ = SetParent(strip, HWND::default());
             let style = GetWindowLongPtrW(strip, GWL_STYLE) as u32;
-            SetWindowLongPtrW(strip, GWL_STYLE, ((style & !WS_CHILD.0) | WS_POPUP.0) as isize);
+            SetWindowLongPtrW(
+                strip,
+                GWL_STYLE,
+                ((style & !WS_CHILD.0) | WS_POPUP.0) as isize,
+            );
             let ex = GetWindowLongPtrW(strip, GWL_EXSTYLE) as u32;
             SetWindowLongPtrW(strip, GWL_EXSTYLE, (ex & !WS_EX_TOPMOST.0) as isize);
         }
@@ -848,10 +1172,17 @@ impl App {
     /// InvalidateRect 在锁**外**（可能同步发消息回 wndproc）。
     fn refresh_layouts(&self, force: bool, content: &Content) {
         let settings = self.settings.read().unwrap().clone();
-        let devices = self.available_taskbars().into_iter().filter_map(|tb|
-            geometry::monitor_device_of(tb).map(|(device, _)| device)).collect::<Vec<_>>();
-        let moved = settings.provider_positions.iter().filter(|(_, pos)| devices.contains(&pos.device))
-            .filter_map(|(key, _)| ProviderId::parse(key)).collect::<Vec<_>>();
+        let devices = self
+            .available_taskbars()
+            .into_iter()
+            .filter_map(|tb| geometry::monitor_device_of(tb).map(|(device, _)| device))
+            .collect::<Vec<_>>();
+        let moved = settings
+            .provider_positions
+            .iter()
+            .filter(|(_, pos)| devices.contains(&pos.device))
+            .filter_map(|(key, _)| ProviderId::parse(key))
+            .collect::<Vec<_>>();
         let jobs = {
             let mut insts = self.instances.lock().unwrap();
             // Positioned providers reserve their space before the remaining shared strip.
@@ -859,50 +1190,109 @@ impl App {
             let mut reservations = std::collections::BTreeMap::<isize, Vec<(i32, i32)>>::new();
             let mut jobs = Vec::new();
             for inst in insts.iter_mut() {
-                if inst.hwnd == 0 || !unsafe { IsWindow(hw(inst.hwnd)) }.as_bool() { continue; }
-                let device = geometry::monitor_device_of(hw(inst.taskbar)).map(|(device,_)| device).unwrap_or_default();
-                let mut local = if inst.drag_preview { local_content(content, inst.provider, &moved) }
-                    else { screen_content(content, &settings, &device, &devices) };
-                if !inst.drag_preview && local.rows.is_empty() && content.any_enabled {
-                    local.any_enabled = true; local.any_content = true;
+                if inst.hwnd == 0 || !unsafe { IsWindow(hw(inst.hwnd)) }.as_bool() {
+                    continue;
                 }
-                inst.position = inst.provider.and_then(|p| settings.provider_positions.get(p.as_str()).cloned());
+                let device = geometry::monitor_device_of(hw(inst.taskbar))
+                    .map(|(device, _)| device)
+                    .unwrap_or_default();
+                let mut local = if inst.drag_preview {
+                    local_content(content, inst.provider, &moved)
+                } else {
+                    screen_content(content, &settings, &device, &devices)
+                };
+                if !inst.drag_preview && local.rows.is_empty() && content.any_enabled {
+                    local.any_enabled = true;
+                    local.any_content = true;
+                }
+                inst.position = inst
+                    .provider
+                    .and_then(|p| settings.provider_positions.get(p.as_str()).cloned());
                 let m = self.metrics(inst.dpi);
                 let want_h = self.strip_content_height(inst, &m);
                 let fallback = self.monitor_anchors.lock().unwrap().contains(&inst.taskbar);
                 if !inst.drag_preview {
                     let lanes = if fallback {
-                        taskbar_client_geometry(hw(inst.taskbar)).map(|(tb,_)|
-                            vec![(tb.left+m.sc(8),tb.right-m.sc(8))]).unwrap_or_default()
-                    } else { docking::subtract_bounds_for_instance(inst.taskbar, &m,
-                        reservations.get(&inst.taskbar).map(Vec::as_slice).unwrap_or(&[])) };
-                    let preferred = inst.position.as_ref().filter(|p| p.x_fraction.is_finite())
-                        .and_then(|pos| taskbar_client_geometry(hw(inst.taskbar)).map(|(tb, _)|
-                            tb.left + ((tb.right - tb.left) as f64 * pos.x_fraction.clamp(0.0, 1.0)) as i32))
-                        .unwrap_or(if content.dock_left { i32::MIN / 2 } else { i32::MAX / 2 });
+                        taskbar_client_geometry(hw(inst.taskbar))
+                            .map(|(tb, _)| vec![(tb.left + m.sc(8), tb.right - m.sc(8))])
+                            .unwrap_or_default()
+                    } else {
+                        docking::subtract_bounds_for_instance(
+                            inst.taskbar,
+                            &m,
+                            reservations
+                                .get(&inst.taskbar)
+                                .map(Vec::as_slice)
+                                .unwrap_or(&[]),
+                        )
+                    };
+                    let preferred = inst
+                        .position
+                        .as_ref()
+                        .filter(|p| p.x_fraction.is_finite())
+                        .and_then(|pos| {
+                            taskbar_client_geometry(hw(inst.taskbar)).map(|(tb, _)| {
+                                tb.left
+                                    + ((tb.right - tb.left) as f64 * pos.x_fraction.clamp(0.0, 1.0))
+                                        as i32
+                            })
+                        })
+                        .unwrap_or(if content.dock_left {
+                            i32::MIN / 2
+                        } else {
+                            i32::MAX / 2
+                        });
                     let old_lane = inst.lane;
                     // Measure against the largest vacancy, then prefer a nearby lane that fits.
-                    inst.lane = lanes.iter().copied().max_by_key(|(a,b)| b-a);
-                    if force || !inst.layout_valid || inst.layout_height != want_h || old_lane != inst.lane {
+                    inst.lane = lanes.iter().copied().max_by_key(|(a, b)| b - a);
+                    if force
+                        || !inst.layout_valid
+                        || inst.layout_height != want_h
+                        || old_lane != inst.lane
+                    {
                         inst.layout = compute_layout(inst, &local, &m, want_h);
                     }
-                    inst.lane = docking::choose_lane(&lanes, preferred, inst.layout.width, m.st(OVERFLOW_PILL_MIN + MARGIN_X * 2));
-                    if inst.lane != old_lane || force || !inst.layout_valid || inst.layout_height != want_h {
+                    inst.lane = docking::choose_lane(
+                        &lanes,
+                        preferred,
+                        inst.layout.width,
+                        m.st(OVERFLOW_PILL_MIN + MARGIN_X * 2),
+                    );
+                    if inst.lane != old_lane
+                        || force
+                        || !inst.layout_valid
+                        || inst.layout_height != want_h
+                    {
                         inst.layout = compute_layout(inst, &local, &m, want_h);
                     }
                 } else if force || !inst.layout_valid || inst.layout_height != want_h {
                     inst.layout = compute_layout(inst, &local, &m, want_h);
                 }
-                inst.layout_valid = true; inst.layout_height = want_h;
-                let visible = Self::visibility_of(&local) && (inst.drag_preview || !inst.embedded || inst.lane.is_some());
+                inst.layout_valid = true;
+                inst.layout_height = want_h;
+                let visible = Self::visibility_of(&local)
+                    && (inst.drag_preview || !inst.embedded || inst.lane.is_some());
                 let place = self.desired_placement(inst, content.dock_left);
                 if visible && !inst.drag_preview {
-                    let offset = if inst.embedded { 0 } else { unsafe { geometry::client_origin_screen(hw(inst.taskbar)).x } };
-                    reservations.entry(inst.taskbar).or_default().push((place.0 - offset - m.sc(4), place.0 - offset + place.2 + m.sc(4)));
+                    let offset = if inst.embedded {
+                        0
+                    } else {
+                        unsafe { geometry::client_origin_screen(hw(inst.taskbar)).x }
+                    };
+                    reservations.entry(inst.taskbar).or_default().push((
+                        place.0 - offset - m.sc(4),
+                        place.0 - offset + place.2 + m.sc(4),
+                    ));
                 }
                 let moved = inst.last_place != place;
                 let vis_now = unsafe { IsWindowVisible(hw(inst.hwnd)) }.as_bool();
-                jobs.push((inst.hwnd, place, visible, force || moved || vis_now != visible, fallback));
+                jobs.push((
+                    inst.hwnd,
+                    place,
+                    visible,
+                    force || moved || vis_now != visible,
+                    fallback,
+                ));
                 inst.last_place = place;
             }
             jobs
@@ -910,7 +1300,9 @@ impl App {
         for (hs, place, visible, changed, topmost) in jobs {
             if changed {
                 self.apply_placement(hw(hs), place, visible, topmost);
-                unsafe { let _ = InvalidateRect(hw(hs), None, false); }
+                unsafe {
+                    let _ = InvalidateRect(hw(hs), None, false);
+                }
             }
         }
     }
@@ -937,13 +1329,27 @@ impl App {
         }
         if inst.embedded {
             if let Some((tb_client, tray_left)) = taskbar_client_geometry(hw(inst.taskbar)) {
-                let mut place = strip_placement_in_taskbar(tb_client, tray_left, dock_left, inst.layout.width, &m);
+                let mut place = strip_placement_in_taskbar(
+                    tb_client,
+                    tray_left,
+                    dock_left,
+                    inst.layout.width,
+                    &m,
+                );
                 if let Some((left, right)) = inst.lane {
-                    place.2 = place.2.min(right-left).max(1);
-                    let preferred = inst.position.as_ref().filter(|p| p.x_fraction.is_finite())
-                        .map(|p| tb_client.left + ((tb_client.right-tb_client.left) as f64 * p.x_fraction.clamp(0.0, 1.0)) as i32)
+                    place.2 = place.2.min(right - left).max(1);
+                    let preferred = inst
+                        .position
+                        .as_ref()
+                        .filter(|p| p.x_fraction.is_finite())
+                        .map(|p| {
+                            tb_client.left
+                                + ((tb_client.right - tb_client.left) as f64
+                                    * p.x_fraction.clamp(0.0, 1.0))
+                                    as i32
+                        })
                         .unwrap_or(if dock_left { left } else { right - place.2 });
-                    place.0 = preferred.clamp(left, (right-place.2).max(left));
+                    place.0 = preferred.clamp(left, (right - place.2).max(left));
                 }
                 return place;
             }
@@ -964,13 +1370,22 @@ impl App {
         });
         let strip_h = m.sc(STRIP_HEIGHT);
         let dock_left = dock_left && !self.monitor_anchors.lock().unwrap().contains(&inst.taskbar);
-        let mut x = inst.position.as_ref().filter(|p| p.x_fraction.is_finite())
-            .map(|p| wa.left + ((wa.right-wa.left) as f64*p.x_fraction.clamp(0.0, 1.0)) as i32)
-            .unwrap_or(if dock_left { wa.left+m.sc(LEFT_INSET) }
-                else { wa.right-inst.layout.width-m.sc(GAP_TRAY) });
+        let mut x = inst
+            .position
+            .as_ref()
+            .filter(|p| p.x_fraction.is_finite())
+            .map(|p| wa.left + ((wa.right - wa.left) as f64 * p.x_fraction.clamp(0.0, 1.0)) as i32)
+            .unwrap_or(if dock_left {
+                wa.left + m.sc(LEFT_INSET)
+            } else {
+                wa.right - inst.layout.width - m.sc(GAP_TRAY)
+            });
         if let Some((left, right)) = inst.lane {
             let origin = unsafe { geometry::client_origin_screen(hw(inst.taskbar)) };
-            x = x.clamp(origin.x + left, (origin.x + right - inst.layout.width).max(origin.x + left));
+            x = x.clamp(
+                origin.x + left,
+                (origin.x + right - inst.layout.width).max(origin.x + left),
+            );
         }
         x = x.clamp(wa.left, (wa.right - inst.layout.width).max(wa.left));
         (
@@ -982,17 +1397,29 @@ impl App {
     }
 
     /// 唯一的显示/隐藏出口（blue 纪律：embed/heal/重建都不得绕过可见性策略）。
-    fn apply_placement(&self, hwnd: HWND, place: (i32, i32, i32, i32), visible: bool, topmost: bool) {
+    fn apply_placement(
+        &self,
+        hwnd: HWND,
+        place: (i32, i32, i32, i32),
+        visible: bool,
+        topmost: bool,
+    ) {
         unsafe {
             let mut flags =
                 SET_WINDOW_POS_FLAGS(SWP_NOZORDER.0 | SWP_NOACTIVATE.0 | SWP_FRAMECHANGED.0);
             if visible {
                 flags = SET_WINDOW_POS_FLAGS(flags.0 | SWP_SHOWWINDOW.0);
             }
-            if topmost { flags = SET_WINDOW_POS_FLAGS(flags.0 & !SWP_NOZORDER.0); }
+            if topmost {
+                flags = SET_WINDOW_POS_FLAGS(flags.0 & !SWP_NOZORDER.0);
+            }
             let _ = SetWindowPos(
                 hwnd,
-                if topmost { windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST } else { HWND::default() },
+                if topmost {
+                    windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST
+                } else {
+                    HWND::default()
+                },
                 place.0,
                 place.1,
                 place.2,
@@ -1011,15 +1438,21 @@ impl App {
         // 快照布局与字体（锁内），GDI 绘制在锁外。
         let snap = {
             let insts = self.instances.lock().unwrap();
-            insts
-                .iter()
-                .find(|i| i.hwnd == hi(hwnd))
-                .map(|i| (i.layout.clone(), i.name_font, i.pill_font, i.dpi, i.embedded))
+            insts.iter().find(|i| i.hwnd == hi(hwnd)).map(|i| {
+                (
+                    i.layout.clone(),
+                    i.name_font,
+                    i.pill_font,
+                    i.badge_font,
+                    i.dpi,
+                    i.embedded,
+                )
+            })
         };
-        let Some((lay, name_font, pill_font, dpi, embedded)) = snap else {
+        let Some((lay, name_font, pill_font, badge_font, dpi, embedded)) = snap else {
             return; // 窗口正在销毁
         };
-        if name_font == 0 || pill_font == 0 {
+        if name_font == 0 || pill_font == 0 || badge_font == 0 {
             return;
         }
         let m = self.metrics(dpi);
@@ -1027,8 +1460,11 @@ impl App {
         // Opaque floating bars can render clean glyphs without any shadow. The
         // taskbar child remains transparent, with a thin contrast-preserving shadow.
         let draw_text_halo = |dc, x, y, text: &str, fg, outline| {
-            if embedded { paint::draw_text_halo(dc,x,y,text,fg,outline); }
-            else { paint::draw_text_plain(dc,x,y,text,fg); }
+            if embedded {
+                paint::draw_text_halo(dc, x, y, text, fg, outline);
+            } else {
+                paint::draw_text_plain(dc, x, y, text, fg);
+            }
         };
         unsafe {
             let mut ps = PAINTSTRUCT::default();
@@ -1045,7 +1481,11 @@ impl App {
             let oldbmp = SelectObject(md, HGDIOBJ(bmp.0));
 
             // 色键底：CHROMA 被 LWA_COLORKEY 透明掉 → 条"没有背景"。
-            let bg = CreateSolidBrush(COLORREF(if embedded { theme::CHROMA } else { theme.panel_bg }));
+            let bg = CreateSolidBrush(COLORREF(if embedded {
+                theme::CHROMA
+            } else {
+                theme.panel_bg
+            }));
             let _ = FillRect(md, &rc, bg);
             let _ = DeleteObject(HGDIOBJ(bg.0));
 
@@ -1070,7 +1510,10 @@ impl App {
 
             for (i, seg) in lay.segs.iter().enumerate() {
                 if i > 0 {
-                    if boxed {
+                    // 同家续接模块用更窄的组内间隙（与 compute_layout 同源）。
+                    if boxed && seg.tight_gap {
+                        cx += m.sc(CHIP_GROUP_GAP);
+                    } else if boxed {
                         cx += chip_gap;
                     } else {
                         let old = SelectObject(md, name_f);
@@ -1093,21 +1536,55 @@ impl App {
                     // 内容直接贴任务栏，段间只留 CHIP_GAP 间隙 =====
                     let g = {
                         let old = SelectObject(md, name_f);
-                        let g = measure_chip(md, &m, chip);
+                        let bw = match chip.badge.as_deref() {
+                            Some(text) if !text.is_empty() => {
+                                let oldb = SelectObject(md, HGDIOBJ(badge_font as _));
+                                let w = text_size(md, text).0;
+                                SelectObject(md, oldb);
+                                w
+                            }
+                            _ => 0,
+                        };
+                        let g = measure_chip(md, &m, chip, bw);
                         SelectObject(md, old);
                         g
                     };
                     // Real provider artwork, no tile plate or colored frame.
-                    let tile_x = cx + m.st(CHIP_PAD_X);
-                    let plate = m.sc(TILE);
-                    let logo_px = (plate - 2 * m.sc(LOGO_PAD)).max(8);
-                    let off = (plate - logo_px) / 2;
-                    if !logos::draw_strip_logo(md, seg.provider, tile_x + off,
-                        cy - plate / 2 + off, logo_px as u32) {
-                        let old = SelectObject(md, name_f);
-                        paint::draw_text_plain(md, tile_x, cy - plate / 2,
-                            &chip.tile.glyph, theme.fg);
-                        SelectObject(md, old);
+                    // 续接池（`use_logo=false`）不画 logo，也不占 tile 位——
+                    // 同账号多池在视觉上归为一组（`row_x` 已由 measure_chip 对齐）。
+                    if chip.use_logo {
+                        let tile_x = cx + m.st(CHIP_PAD_X);
+                        let plate = m.sc(TILE);
+                        let logo_px = (plate - 2 * m.sc(LOGO_PAD)).max(8);
+                        let off = (plate - logo_px) / 2;
+                        if !logos::draw_strip_logo_brand(
+                            md,
+                            seg.provider,
+                            seg.brand.as_deref(),
+                            tile_x + off,
+                            cy - plate / 2 + off,
+                            logo_px as u32,
+                        ) {
+                            let old = SelectObject(md, name_f);
+                            paint::draw_text_plain(
+                                md,
+                                tile_x,
+                                cy - plate / 2,
+                                &chip.tile.glyph,
+                                theme.fg,
+                            );
+                            SelectObject(md, old);
+                        }
+                    }
+                    // 徽标（账号/池小标签）：竖排贴在 logo 右侧，字号比正文小一号。
+                    // 分组模块把身份信息放这里，标签列才能只剩 `5h` / `周`。
+                    if let (Some(bx), Some(text)) = (g.badge_x, chip.badge.as_deref())
+                        && !text.is_empty()
+                    {
+                        let oldb = SelectObject(md, HGDIOBJ(badge_font as _));
+                        let (_, bh) = text_size(md, text);
+                        paint::draw_text_plain(md, cx + bx, cy - bh / 2, text, theme.fg_dim);
+                        SelectObject(md, oldb);
                     }
                     let row_x = cx + g.row_x;
                     let old = SelectObject(md, name_f);
@@ -1129,8 +1606,48 @@ impl App {
                         }
                         let (tw, th) = text_size(md, &row.text);
                         let _ = tw; // 宽度已在 measure_chip 计入，这里只取高做基线
-                        draw_text_halo(md, x, cy - th / 2, &row.text, row.text_color, theme.fg_outline);
-                        
+                        draw_text_halo(
+                            md,
+                            x,
+                            cy - th / 2,
+                            &row.text,
+                            row.text_color,
+                            theme.fg_outline,
+                        );
+                    } else if chip.text_rows() {
+                        // 多行纯文本段（余额 + 今日/1M tok 指标）：标签列对齐，
+                        // 数值紧跟其后；无血条轨道。行块整体垂直居中。
+                        let row_h = m.st(CHIP_ROW_H);
+                        let total_h = chip.rows.len() as i32 * row_h;
+                        let mut y = (content_h - total_h) / 2;
+                        let gap = if g.label_w > 0 { m.st(CHIP_COL_GAP) } else { 0 };
+                        for row in &chip.rows {
+                            let ry = y + row_h / 2;
+                            let (_, lh) = text_size(md, &row.label);
+                            if !row.label.is_empty() {
+                                draw_text_halo(
+                                    md,
+                                    row_x,
+                                    ry - lh / 2,
+                                    &row.label,
+                                    row.label_color,
+                                    theme.fg_outline,
+                                );
+                            }
+                            let (tw, th) = text_size(md, &row.text);
+                            // 数值列右对齐到盒右缘：三行金额（`46969 cr` /
+                            // `77.63 cr` / `2.13 cr`）末尾对齐才读得出「同一口径」。
+                            let text_x = row_x + g.label_w + gap + (g.text_w - tw).max(0);
+                            draw_text_halo(
+                                md,
+                                text_x,
+                                ry - th / 2,
+                                &row.text,
+                                row.text_color,
+                                theme.fg_outline,
+                            );
+                            y += row_h;
+                        }
                     } else {
                         // 血条行：行块整体垂直居中；标签左、血条中（弹性列）、
                         // 数值右对齐行区右缘。
@@ -1173,7 +1690,7 @@ impl App {
                                 row.text_color,
                                 theme.fg_outline,
                             );
-                            
+
                             y += row_h;
                         }
                     }
@@ -1278,8 +1795,14 @@ impl App {
         // 再 heal（新实例本拍就嵌入），最后按脏标记重绘。
         let dragging = self.drag.lock().unwrap().as_ref().is_some_and(|d| d.active);
         if dragging {
-            if unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(
-                windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE.0 as i32) } < 0 { self.drag_finish(false); }
+            if unsafe {
+                windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(
+                    windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE.0 as i32,
+                )
+            } < 0
+            {
+                self.drag_finish(false);
+            }
             return;
         }
         self.sync_instances();
@@ -1307,10 +1830,30 @@ impl App {
         let accounts: Vec<(ProviderId, Vec<crate::oauth::AccountInfo>)> = ProviderId::ALL
             .iter()
             .filter(|id| crate::providers::is_configured(&cfg, **id))
-            .map(|id| (*id, crate::accounts::list(&cfg, *id)))
+            .map(|id| {
+                let list = if *id == ProviderId::Magpie {
+                    // 动态账号：来自网关最近一轮抓取（**过滤前**的全量表 ——
+                    // 被白名单隐藏的账号也要能在菜单里勾回来）。
+                    self.store.known_accounts(*id)
+                } else {
+                    crate::accounts::list(&cfg, *id)
+                };
+                (*id, list)
+            })
             .collect();
         let displays = geometry::detect_displays();
-        if let Some(cmd) = menu::show(owner, &cfg, &accounts, &displays) {
+        // 上游本轮实际返回了哪些池（用于菜单把"没数据的池"标出来——否则
+        // 勾了也看不到，用户会以为是开关坏了）。
+        let live_groups: Vec<String> = {
+            let enabled = cfg.enabled_providers();
+            self.store
+                .rows(&enabled)
+                .into_iter()
+                .filter(|r| r.provider == ProviderId::Antigravity)
+                .flat_map(|r| r.groups.into_iter().map(|g| g.id))
+                .collect()
+        };
+        if let Some(cmd) = menu::show(owner, &cfg, &accounts, &displays, &live_groups) {
             // owner 传给命令执行：AddAccount 的输入框用它做 DPI/居中基准。
             self.on_menu_cmd(cmd, owner);
         }
@@ -1352,6 +1895,8 @@ impl App {
         };
         self.poll.kick();
         self.store.mark_dirty();
+        // 显示集合缓存作废（账号增删/勾选/启用开关都可能改变它）。
+        self.store.bump_config_generation();
         result
     }
 
@@ -1409,35 +1954,109 @@ impl App {
             }
             MenuCmd::ResetPosition(provider) => {
                 self.commit(|s| {
-                    if let Some(provider) = provider { s.provider_positions.remove(provider.as_str()); }
-                    else { s.provider_positions.clear(); s.provider_order.clear(); }
+                    if let Some(provider) = provider {
+                        s.provider_positions.remove(provider.as_str());
+                        // 顺带清掉该供应商全部模块（账号×池）的钉屏。
+                        let prefix = format!("{}:", provider.as_str());
+                        s.group_positions.retain(|k, _| {
+                            !k.starts_with(&prefix)
+                                && !(provider == ProviderId::Magpie && k.starts_with("magpie#"))
+                        });
+                    } else {
+                        s.provider_positions.clear();
+                        s.provider_order.clear();
+                        s.group_positions.clear();
+                    }
                 });
-                self.sync_instances(); self.heal_all();
+                self.sync_instances();
+                self.heal_all();
             }
             MenuCmd::ProviderScreen(provider, device) => {
                 self.commit(|s| {
-                    if let Some(device) = device { s.provider_positions.insert(provider.as_str().into(),
-                        crate::config::ProviderPosition { device, x_fraction: 0.0 }); }
-                    else { s.provider_positions.remove(provider.as_str()); }
+                    if let Some(device) = device {
+                        s.provider_positions.insert(
+                            provider.as_str().into(),
+                            crate::config::ProviderPosition {
+                                device,
+                                x_fraction: 0.0,
+                            },
+                        );
+                    } else {
+                        s.provider_positions.remove(provider.as_str());
+                    }
                 });
-                self.sync_instances(); self.heal_all();
+                self.sync_instances();
+                self.heal_all();
+            }
+            // 模块（账号×池）显示屏：`Some(device)` = 钉到该显示器、`None` =
+            // 跟随（解除钉住）。条侧 `screen_content` 逐条筛。
+            MenuCmd::GroupScreen(key, device) => {
+                self.commit(|s| {
+                    if let Some(device) = device {
+                        s.group_positions.insert(
+                            key,
+                            crate::config::ProviderPosition {
+                                device,
+                                x_fraction: 0.0,
+                            },
+                        );
+                    } else {
+                        s.group_positions.remove(&key);
+                    }
+                });
+                self.sync_instances();
+                self.heal_all();
             }
             MenuCmd::ProviderOrder(provider, direction) => {
-                let visible = self.content().rows.iter().map(|r| r.provider).collect::<Vec<_>>();
+                let visible = self
+                    .content()
+                    .rows
+                    .iter()
+                    .map(|r| r.provider)
+                    .collect::<Vec<_>>();
                 self.commit(|s| {
-                    let order = s.ordered_providers().into_iter().filter(|p| visible.contains(p)).collect::<Vec<_>>();
+                    let order = s
+                        .ordered_providers()
+                        .into_iter()
+                        .filter(|p| visible.contains(p))
+                        .collect::<Vec<_>>();
                     if let Some(index) = order.iter().position(|p| *p == provider) {
-                        let next = (index as i32 + direction).clamp(0,order.len() as i32-1) as usize;
-                        s.swap_providers(provider,order[next]);
+                        let next =
+                            (index as i32 + direction).clamp(0, order.len() as i32 - 1) as usize;
+                        s.swap_providers(provider, order[next]);
                     }
                 });
             }
             MenuCmd::DisplayMode(id, mode) => {
-                self.commit(|s| { s.display_modes.insert(id.as_str().into(), mode); });
+                self.commit(|s| {
+                    s.display_modes.insert(id.as_str().into(), mode);
+                });
+            }
+            MenuCmd::QuotaGroupDisplay(group, visible) => {
+                // 额度分组开关：轮询侧过滤（存储即视图），条/面板/告警下拍一致。
+                self.commit(|s| {
+                    s.display_quota_groups.insert(group, visible);
+                });
             }
             MenuCmd::AddAccount(id) => {
-                if id.credential_kind() == CredentialKind::Cookie { self.start_auth(id, true); }
-                else { self.add_credential(id, owner); }
+                if id.credential_kind() == CredentialKind::Local {
+                    // 本机网关（magpie）：没有凭据可加 ——「添加供应商」点它 = 启用。
+                    let already = self.settings.read().unwrap().is_enabled(id);
+                    self.commit(|s| {
+                        let _ = s.set_enabled(id, true);
+                    });
+                    if !already {
+                        self.show_balloon(
+                            "已添加",
+                            &format!("{} 已启用（读取本机网关额度）", id.display_name()),
+                            false,
+                        );
+                    }
+                } else if id.credential_kind() == CredentialKind::Cookie {
+                    self.start_auth(id, true);
+                } else {
+                    self.add_credential(id, owner);
+                }
             }
             MenuCmd::PasteCookie(id) => self.add_credential(id, owner),
             MenuCmd::RemoveAccount(id, account_id) => self.remove_account(id, &account_id),
@@ -1469,7 +2088,11 @@ impl App {
     /// （删除走菜单「移除账号」或 CLI `setkey <id> --delete`）。
     fn add_credential(&self, id: ProviderId, owner: HWND) {
         let kind = id.credential_kind();
-        crate::dblog::log(&format!("menu: AddAccount({}) kind={:?}", id.as_str(), kind));
+        crate::dblog::log(&format!(
+            "menu: AddAccount({}) kind={:?}",
+            id.as_str(),
+            kind
+        ));
         if kind == CredentialKind::OAuth {
             // Antigravity / Codex：PKCE 登录（后台线程 + 气泡反馈，已带防重入）。
             self.start_auth(id, true);
@@ -1563,12 +2186,28 @@ impl App {
         let spawned = std::thread::Builder::new()
             .name("quota-auth".into())
             .spawn(move || {
-                let res = if login {
-                    if id.credential_kind() == CredentialKind::Cookie {
-                        crate::browser_login::login_blocking(id)
-                    } else { crate::oauth::login_blocking(id) }
-                } else {
-                    crate::oauth::logout(id)
+                // 登录线程 panic 不能让 `auth_running` 永久卡 true（菜单会一直显示
+                // "登录中"且再也点不动）。兜住后按失败结果回主线程收尾。
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if login {
+                        if id.credential_kind() == CredentialKind::Cookie {
+                            crate::browser_login::login_blocking(id)
+                        } else {
+                            crate::oauth::login_blocking(id)
+                        }
+                    } else {
+                        crate::oauth::logout(id)
+                    }
+                }));
+                let res = match outcome {
+                    Ok(res) => res,
+                    Err(_) => {
+                        crate::dblog::log("auth: worker panicked; reported as failure");
+                        Err(format!(
+                            "{} 登录线程异常（详见 debug.log）",
+                            id.display_name()
+                        ))
+                    }
                 };
                 let (ok, title, text) = match res {
                     Ok(()) => (
@@ -1582,7 +2221,11 @@ impl App {
                     ),
                     Err(e) => (
                         false,
-                        if login { "登录失败" } else { "登出失败" },
+                        if login {
+                            "登录失败"
+                        } else {
+                            "登出失败"
+                        },
                         e,
                     ),
                 };
@@ -1631,7 +2274,9 @@ impl App {
             };
             // 契约：登录/登出完成 → save → kick → dirty → 气泡提示。
             self.commit(move |s| {
-                if ok && login { s.set_enabled(provider, true); }
+                if ok && login {
+                    s.set_enabled(provider, true);
+                }
                 if let Some(key) = active.as_ref()
                     && let Some(list) = s.display_accounts.as_mut()
                     && !list.contains(key)
@@ -1733,8 +2378,17 @@ impl App {
             }
             self.helper.store(0, Ordering::Relaxed);
         }
-        let anchors = self.monitor_anchors.lock().unwrap().drain(..).collect::<Vec<_>>();
-        for anchor in anchors { unsafe { let _ = DestroyWindow(hw(anchor)); } }
+        let anchors = self
+            .monitor_anchors
+            .lock()
+            .unwrap()
+            .drain(..)
+            .collect::<Vec<_>>();
+        for anchor in anchors {
+            unsafe {
+                let _ = DestroyWindow(hw(anchor));
+            }
+        }
         crate::dblog::log("strip: teardown done");
     }
 
@@ -1765,14 +2419,27 @@ impl App {
                 }
                 LRESULT(0)
             }
-            WM_MOUSEMOVE => { self.drag_move(hwnd); LRESULT(0) }
+            WM_MOUSEMOVE => {
+                self.drag_move(hwnd);
+                LRESULT(0)
+            }
             WM_CAPTURECHANGED | WM_CANCELMODE => {
-                let own_drag = self.drag.lock().unwrap().as_ref().is_some_and(|d| d.source == hi(hwnd));
-                if own_drag { self.drag_finish(false); }
+                let own_drag = self
+                    .drag
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|d| d.source == hi(hwnd));
+                if own_drag {
+                    self.drag_finish(false);
+                }
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
-                if self.drag_finish(true) { self.press_closed.store(false, Ordering::Relaxed); return LRESULT(0); }
+                if self.drag_finish(true) {
+                    self.press_closed.store(false, Ordering::Relaxed);
+                    return LRESULT(0);
+                }
                 if self.press_closed.swap(false, Ordering::Relaxed) {
                     return LRESULT(0);
                 }
@@ -1901,7 +2568,8 @@ impl App {
             m if {
                 let tbc = self.wm_taskbar_created.load(Ordering::Relaxed);
                 tbc != 0 && m == tbc
-            } => {
+            } =>
+            {
                 // Explorer 重启：任务栏句柄全变 → 全量重建实例 + 重挂托盘。
                 crate::dblog::log("taskbar: TaskbarCreated -> rebuild instances + re-add tray");
                 self.rebuild_all_instances();
@@ -1948,11 +2616,7 @@ impl App {
 }
 
 /// 对外契约入口（main.rs 调 `strip::run`）。
-pub fn run(
-    settings: Arc<RwLock<Settings>>,
-    store: Arc<SnapshotStore>,
-    poll: PollHandle,
-) -> i32 {
+pub fn run(settings: Arc<RwLock<Settings>>, store: Arc<SnapshotStore>, poll: PollHandle) -> i32 {
     App::run_loop(settings, store, poll)
 }
 
@@ -1970,15 +2634,23 @@ fn destroy_instance_window(inst: &mut StripInstance) {
 fn delete_instance_fonts(inst: &mut StripInstance) {
     paint::delete_font(&mut inst.name_font);
     paint::delete_font(&mut inst.pill_font);
+    paint::delete_font(&mut inst.badge_font);
 }
 
 /// 按 DPI × 字号档重建实例字体：**先删旧再建新**，GDI 句柄不泄漏。
 fn recreate_fonts(inst: &mut StripInstance, dpi: i32, text_pct: u32) {
     delete_instance_fonts(inst);
     let m = Metrics::with_text_pct(dpi, text_pct);
-    let make_font = if inst.embedded { paint::create_font } else { paint::create_panel_font };
+    let make_font = if inst.embedded {
+        paint::create_font
+    } else {
+        paint::create_panel_font
+    };
     inst.name_font = make_font(-m.st(NAME_FONT_PT), 700).0 as i64;
     inst.pill_font = make_font(-m.st(PILL_FONT_PT), 600).0 as i64;
+    // 徽标字号比正文小一号（分组模块的账号/池小标签）。
+    let badge_pt = (m.st(NAME_FONT_PT) * BADGE_FONT_PCT / 100).max(8);
+    inst.badge_font = make_font(-badge_pt, 600).0 as i64;
     inst.dpi = dpi;
 }
 
@@ -1995,18 +2667,26 @@ fn compute_layout(
         return StripLayout::default();
     }
     let theme = theme::detect();
-    let mut segs = layout::build_segments(
+    let mut segs = layout::build_segments_ordered(
         &content.rows,
         &theme,
         content.low_threshold,
         content.style,
         avail_h,
         m,
+        &content.group_order,
     );
 
     if content.rows.is_empty() && content.any_enabled {
-        segs = vec![SegmentText { provider: ProviderId::Mimo, dot: theme.dot_off,
-            spans: vec![("拖入供应商".into(),theme.fg_dim)], chip: None }];
+        segs = vec![SegmentText {
+            provider: ProviderId::Mimo,
+            brand: None,
+            dot: theme.dot_off,
+            spans: vec![("拖入供应商".into(), theme.fg_dim)],
+            chip: None,
+            drag_key: None,
+            tight_gap: false,
+        }];
     }
 
     // The graphical style keeps each provider's artwork while fetching. Only
@@ -2019,9 +2699,12 @@ fn compute_layout(
             .unwrap_or(ProviderId::Mimo);
         segs = vec![SegmentText {
             provider,
+            brand: None,
             dot: theme.dot_off,
             spans: vec![("获取中…".to_string(), theme.fg_dim)],
             chip: None,
+            drag_key: None,
+            tight_gap: false,
         }];
     }
 
@@ -2051,7 +2734,17 @@ fn compute_layout(
         for s in &segs {
             let oldn = SelectObject(dc, name_f);
             let w = if let Some(chip) = &s.chip {
-                measure_chip(dc, m, chip).width
+                // 徽标用自己的小字号测宽（paint 侧同源），再交给 measure_chip。
+                let badge_w = match chip.badge.as_deref() {
+                    Some(text) if !text.is_empty() => {
+                        let oldb = SelectObject(dc, HGDIOBJ(inst.badge_font as _));
+                        let w = text_size(dc, text).0;
+                        SelectObject(dc, oldb);
+                        w
+                    }
+                    _ => 0,
+                };
+                measure_chip(dc, m, chip, badge_w).width
             } else {
                 let mut w = m.st(DOT) + m.st(DOT_GAP);
                 for (text, _) in &s.spans {
@@ -2065,16 +2758,29 @@ fn compute_layout(
         let _ = ReleaseDC(HWND::default(), dc);
     }
     let pill_w = m.st(OVERFLOW_PILL_MIN);
-    let (visible, overflow, inner_w) = layout::fold_segments(&widths, sep_w, budget, pill_w);
+    // 每段前间隙：同一供应商的续接模块（`tight_gap`）用更窄的
+    // `CHIP_GROUP_GAP`，让"同家几池"与"不同供应商"在视觉上自然分组。
+    let gaps: Vec<i32> = segs
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            if i == 0 {
+                0
+            } else if content.style == StripStyle::Chips && s.tight_gap {
+                m.sc(CHIP_GROUP_GAP)
+            } else {
+                sep_w
+            }
+        })
+        .collect();
+    let (visible, overflow, inner_w) = layout::fold_segments_gapped(&widths, &gaps, budget, pill_w);
     let mut x = m.st(MARGIN_X);
     let mut drag_targets = Vec::new();
     for (index, segment) in segs.iter().take(visible).enumerate() {
-        if index > 0 { x += sep_w; }
-        let (left, size) = if segment.chip.is_some() { (x + m.st(CHIP_PAD_X), m.sc(TILE)) }
-            else { (x, m.st(DOT).max(m.sc(16))) };
+        x += gaps[index];
         if !content.rows.is_empty() {
-            drag_targets.push((segment.provider, RECT { left, right: left + size,
-                top: (avail_h - size) / 2, bottom: (avail_h + size) / 2 }));
+            let rect = layout::drag_hit_rect(segment.chip.is_some(), x, widths[index], avail_h, m);
+            drag_targets.push((layout::drag_target_of(segment), rect));
         }
         x += widths[index];
     }
@@ -2089,7 +2795,7 @@ fn compute_layout(
 /// chips 盒的内部几何（`compute_layout` 测宽与 `paint_strip` 布局**共用**，
 /// 保证测出来的宽度就是画出来的宽度）。
 struct ChipGeom {
-    /// 行区左缘相对盒左缘的偏移（pad_x + tile + tile_gap）。
+    /// 行区左缘相对盒左缘的偏移（pad_x + tile + tile_gap [+ badge + gap]）。
     row_x: i32,
     /// 标签列宽（多行：所有行取最宽统一；单行：label 宽）。
     label_w: i32,
@@ -2099,14 +2805,30 @@ struct ChipGeom {
     bar_w: i32,
     /// 盒总宽。
     width: i32,
+    /// 徽标相对盒左缘的 x（`None` = 无徽标）。
+    badge_x: Option<i32>,
 }
 
 /// 测量一个 chips 盒（**调用方需已选入名字体**）：
-/// 盒宽 = 左右内边距 + tile + 间距 + 行区宽；
+/// 盒宽 = 左右内边距 + tile + 间距 + [徽标 + 间距] + 行区宽；
 /// 行区多行 = `标签列 | 血条列 | 数值列`（列间距 `CHIP_COL_GAP`，血条列
 /// 设计宽 `CHIP_BAR_W` 弹性段），单行 = 内容整体（label+空格+text）。
-fn measure_chip(dc: HDC, m: &Metrics, chip: &layout::ChipBadge) -> ChipGeom {
-    let row_x = m.st(CHIP_PAD_X) + m.sc(TILE) + m.st(CHIP_TILE_GAP);
+/// `use_logo=false` 的续接池盒**不占 tile 宽**（同账号多池归组：只首池贴 logo）。
+/// `badge_w` = 调用方用徽标字号实测的小标签宽度（0 = 无徽标）。
+fn measure_chip(dc: HDC, m: &Metrics, chip: &layout::ChipBadge, badge_w: i32) -> ChipGeom {
+    let mut row_x = if chip.use_logo {
+        m.st(CHIP_PAD_X) + m.sc(TILE) + m.st(CHIP_TILE_GAP)
+    } else {
+        m.st(CHIP_PAD_X)
+    };
+    // 徽标（账号/池标签）紧跟 tile：宽度计入盒宽，行区右移。
+    let badge_x = if badge_w > 0 && chip.badge.is_some() {
+        let x = row_x;
+        row_x += badge_w + m.st(BADGE_GAP);
+        Some(x)
+    } else {
+        None
+    };
     if chip.single_row() {
         let row = &chip.rows[0];
         let (lw, _) = text_size(dc, &row.label);
@@ -2122,6 +2844,24 @@ fn measure_chip(dc: HDC, m: &Metrics, chip: &layout::ChipBadge) -> ChipGeom {
             text_w: tw,
             bar_w: 0,
             width: row_x + lw + space + tw + m.st(CHIP_PAD_X),
+            badge_x,
+        }
+    } else if chip.text_rows() {
+        // 多行纯文本盒（余额 + 派生指标）：`标签列 | 数值列`，不占血条位。
+        let mut label_w = 0i32;
+        let mut text_w = 0i32;
+        for row in &chip.rows {
+            label_w = label_w.max(text_size(dc, &row.label).0);
+            text_w = text_w.max(text_size(dc, &row.text).0);
+        }
+        let gap = if label_w > 0 { m.st(CHIP_COL_GAP) } else { 0 };
+        ChipGeom {
+            row_x,
+            label_w,
+            text_w,
+            bar_w: 0,
+            width: row_x + label_w + gap + text_w + m.st(CHIP_PAD_X),
+            badge_x,
         }
     } else {
         let mut label_w = 0i32;
@@ -2138,6 +2878,7 @@ fn measure_chip(dc: HDC, m: &Metrics, chip: &layout::ChipBadge) -> ChipGeom {
             text_w,
             bar_w,
             width: row_x + inner + m.st(CHIP_PAD_X),
+            badge_x,
         }
     }
 }
@@ -2150,6 +2891,7 @@ fn measure_chip(dc: HDC, m: &Metrics, chip: &layout::ChipBadge) -> ChipGeom {
 /// - 从不 ShowWindow（不可见）；
 /// - WS_EX_TOOLWINDOW：不进任务栏 / Alt-Tab；
 /// - WS_EX_NOACTIVATE：不抢焦点。
+///
 /// 它同时是 1s 心跳定时器、500ms 重建重试定时器与托盘图标的宿主。
 fn create_helper_window(hinst: HINSTANCE) -> HWND {
     unsafe {
@@ -2178,23 +2920,37 @@ fn create_helper_window(hinst: HINSTANCE) -> HWND {
 }
 
 // ---------------------------------------------------------------------------
-/// strip / helper 窗口过程：按 hwnd 分流（panel 有自己的 `panel_wndproc`）。
-/// 分流不到的 hwnd（正在销毁的实例、创建期间的早鸟消息）→ DefWindowProc。
-unsafe extern "system" fn wndproc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if let Some(app) = APP.get() {
-        if app.helper_hwnd() == hwnd {
-            return app.handle_helper_message(hwnd, msg, wparam, lparam);
-        }
-        if app.instance_index(hwnd).is_some() {
-            return app.handle_strip_message(hwnd, msg, wparam, lparam);
+/// 消息处理兜底：panic **不得**穿越 `extern "system"`——跨 FFI 展开会直接终止
+/// 进程（任务栏条从此消失且无任何现场）。捕获后记日志并回一个空结果，UI 线程
+/// 继续活着；下一拍 1s 心跳会重新布局/重绘，绝大多数情况下能自愈。
+///
+/// 代价：每条窗口消息多一个 `catch_unwind` 帧（纳秒级），远小于一次 GDI 绘制。
+pub(crate) fn guarded(what: &str, f: impl FnOnce() -> LRESULT) -> LRESULT {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(result) => result,
+        Err(_) => {
+            crate::dblog::log(&format!("wndproc: panic contained in {what}"));
+            LRESULT(0)
         }
     }
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// strip / helper 窗口过程：按 hwnd 分流（panel 有自己的 `panel_wndproc`）。
+/// 分流不到的 hwnd（正在销毁的实例、创建期间的早鸟消息）→ DefWindowProc。
+///
+/// 整个分流（含取锁）都在 `guarded` 里：锁中毒后的 `unwrap` 同样不能穿出 FFI。
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    guarded("strip/helper", || {
+        if let Some(app) = APP.get() {
+            if app.helper_hwnd() == hwnd {
+                return app.handle_helper_message(hwnd, msg, wparam, lparam);
+            }
+            if app.instance_index(hwnd).is_some() {
+                return app.handle_strip_message(hwnd, msg, wparam, lparam);
+            }
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -2215,12 +2971,12 @@ fn set_autostart(enabled: bool) {
             if n > 0 && n < buf.len() {
                 let path = String::from_utf16_lossy(&buf[..n]).replace('/', "\\");
                 let value = format!("\"{path}\"");
-                let mut bytes: Vec<u8> = value
+                let bytes: Vec<u8> = value
                     .encode_utf16()
                     .chain(std::iter::once(0))
                     .flat_map(|u| u.to_le_bytes())
                     .collect();
-                let _ = RegSetValueExW(key, w!("QuotaBar"), 0, REG_SZ, Some(&mut bytes));
+                let _ = RegSetValueExW(key, w!("QuotaBar"), 0, REG_SZ, Some(&bytes));
                 crate::dblog::log(&format!("autostart: set -> {value}"));
             } else {
                 crate::dblog::log("autostart: GetModuleFileNameW failed");
@@ -2241,18 +2997,187 @@ mod policy_tests {
 
     #[test]
     fn screens_group_providers_in_order_without_coordinate_placement() {
-        let content = Content { rows: vec![ProviderSnapshot::new(ProviderId::Mimo),ProviderSnapshot::new(ProviderId::Codex)],
-            low_threshold: 10,text_pct:100,dock_left:true,strip_visible:true,show_all_monitors:true,
-            style:StripStyle::Chips,any_enabled:true,any_content:true,in_grace:false };
+        let content = Content {
+            rows: vec![
+                ProviderSnapshot::new(ProviderId::Mimo),
+                ProviderSnapshot::new(ProviderId::Codex),
+            ],
+            low_threshold: 10,
+            text_pct: 100,
+            dock_left: true,
+            strip_visible: true,
+            show_all_monitors: true,
+            style: StripStyle::Chips,
+            group_order: Vec::new(),
+            any_enabled: true,
+            any_content: true,
+            in_grace: false,
+        };
         let mut settings = Settings::default();
-        settings.provider_positions.insert("codex".into(),crate::config::ProviderPosition { device:"second".into(),x_fraction:0.999 });
-        settings.swap_providers(ProviderId::Mimo,ProviderId::Codex);
-        let devices = vec!["first".into(),"second".into()];
-        assert_eq!(screen_content(&content,&settings,"first",&devices).rows.len(),1);
-        let rows = screen_content(&content,&settings,"second",&devices).rows;
-        assert_eq!(rows[0].provider,ProviderId::Codex);
-        assert_eq!(rows[1].provider,ProviderId::Mimo);
-        assert_eq!(screen_content(&content,&settings,"first",&["first".into()]).rows.len(),2);
+        settings.provider_positions.insert(
+            "codex".into(),
+            crate::config::ProviderPosition {
+                device: "second".into(),
+                x_fraction: 0.999,
+            },
+        );
+        settings.swap_providers(ProviderId::Mimo, ProviderId::Codex);
+        let devices = vec!["first".into(), "second".into()];
+        assert_eq!(
+            screen_content(&content, &settings, "first", &devices)
+                .rows
+                .len(),
+            1
+        );
+        let rows = screen_content(&content, &settings, "second", &devices).rows;
+        assert_eq!(rows[0].provider, ProviderId::Codex);
+        assert_eq!(rows[1].provider, ProviderId::Mimo);
+        assert_eq!(
+            screen_content(&content, &settings, "first", &["first".into()])
+                .rows
+                .len(),
+            2
+        );
+    }
+
+    /// 模块（账号×池）级路由：钉到别的**可用**显示器的池从这条条上剔除、
+    /// 留下的池重算顶层窗口；目标屏不可用 → 钉住的池回落到所有条；账号的
+    /// 全部池都被剔走 → 整行（含余额）从这条条上消失。
+    #[test]
+    fn group_positions_route_module_pools_per_display() {
+        use crate::model::{QuotaGroup, UsageWindow};
+        let mut agy = ProviderSnapshot::new(ProviderId::Antigravity);
+        agy.row_key = "antigravity:acct-a".into();
+        agy.account_label = Some("a@x.com".into());
+        agy.groups = vec![
+            QuotaGroup {
+                id: "gemini".into(),
+                label: "Gemini 模型".into(),
+                rolling: Some(UsageWindow::new_percent(10.0)),
+                weekly: Some(UsageWindow::new_percent(2.0)),
+                monthly: None,
+            },
+            QuotaGroup {
+                id: "third_party".into(),
+                label: "第三方模型".into(),
+                rolling: Some(UsageWindow::new_percent(0.0)),
+                weekly: Some(UsageWindow::new_percent(0.0)),
+                monthly: None,
+            },
+        ];
+        let (r, w, m) = crate::model::project_groups_top(&agy.groups);
+        agy.rolling = r;
+        agy.weekly = w;
+        agy.monthly = m;
+        let mut mimo = ProviderSnapshot::new(ProviderId::Mimo);
+        mimo.monthly = Some(UsageWindow::new_percent(5.0));
+        let content = Content {
+            rows: vec![agy, mimo],
+            low_threshold: 10,
+            text_pct: 100,
+            dock_left: false,
+            strip_visible: true,
+            show_all_monitors: true,
+            style: StripStyle::Chips,
+            group_order: Vec::new(),
+            any_enabled: true,
+            any_content: true,
+            in_grace: false,
+        };
+        let mut settings = Settings::default();
+        settings.group_positions.insert(
+            "antigravity:acct-a#gemini".into(),
+            crate::config::ProviderPosition {
+                device: "second".into(),
+                x_fraction: 0.0,
+            },
+        );
+        let devices = vec!["first".into(), "second".into()];
+
+        // first 屏：A 账号只剩 third_party 池，顶层窗口按剩余池重算（0%）
+        let first = screen_content(&content, &settings, "first", &devices);
+        let row = first
+            .rows
+            .iter()
+            .find(|r| r.provider == ProviderId::Antigravity)
+            .unwrap();
+        assert_eq!(row.groups.len(), 1);
+        assert_eq!(row.groups[0].id, "third_party");
+        assert_eq!(
+            row.rolling.as_ref().and_then(|w| w.percent),
+            Some(0.0),
+            "顶层按剩余池重算"
+        );
+        assert_eq!(
+            first
+                .rows
+                .iter()
+                .filter(|r| r.provider == ProviderId::Mimo)
+                .count(),
+            1,
+            "无分组 provider 不受模块路由影响"
+        );
+
+        // second 屏：gemini 钉在这里（保留）；third_party 未钉 = 跟随所有条
+        //（也保留）→ 两池都在，顶层 = max(10%, 0%) = 10%
+        let second = screen_content(&content, &settings, "second", &devices);
+        let row = second
+            .rows
+            .iter()
+            .find(|r| r.provider == ProviderId::Antigravity)
+            .unwrap();
+        assert_eq!(row.groups.len(), 2, "跟随的池在所有条上都有");
+        assert!(
+            row.groups.iter().any(|g| g.id == "gemini"),
+            "钉在这里的池保留"
+        );
+        assert_eq!(row.rolling.as_ref().and_then(|w| w.percent), Some(10.0));
+
+        // 目标屏拔掉（不可用）→ 钉住的池回落到所有条（两池都在）
+        let fallback = screen_content(&content, &settings, "first", &["first".into()]);
+        let row = fallback
+            .rows
+            .iter()
+            .find(|r| r.provider == ProviderId::Antigravity)
+            .unwrap();
+        assert_eq!(row.groups.len(), 2, "目标屏不可用 → 钉住的池回落");
+
+        // 全部池钉走 → 整行从 first 屏消失，second 屏保留
+        settings.group_positions.insert(
+            "antigravity:acct-a#third_party".into(),
+            crate::config::ProviderPosition {
+                device: "second".into(),
+                x_fraction: 0.0,
+            },
+        );
+        let first = screen_content(&content, &settings, "first", &devices);
+        assert!(
+            first
+                .rows
+                .iter()
+                .all(|r| r.provider != ProviderId::Antigravity),
+            "账号全部模块钉走 → 整行（含余额）从这条条剔除"
+        );
+        let second = screen_content(&content, &settings, "second", &devices);
+        assert_eq!(
+            second
+                .rows
+                .iter()
+                .filter(|r| r.provider == ProviderId::Antigravity)
+                .count(),
+            1
+        );
+        assert_eq!(
+            second
+                .rows
+                .iter()
+                .find(|r| r.provider == ProviderId::Antigravity)
+                .unwrap()
+                .groups
+                .len(),
+            2,
+            "两个池都钉在 second → 都在这条条上"
+        );
     }
 
     #[test]
@@ -2262,12 +3187,27 @@ mod policy_tests {
         let mut account2 = ProviderSnapshot::new(ProviderId::Codex);
         account2.row_key = "codex:b".into();
         let other = ProviderSnapshot::new(ProviderId::Mimo);
-        let content = Content { rows: vec![account1, account2, other], low_threshold: 10,
-            text_pct: 100, dock_left: true, strip_visible: true, show_all_monitors: true,
-            style: StripStyle::Chips, any_enabled: true, any_content: true, in_grace: false };
+        let content = Content {
+            rows: vec![account1, account2, other],
+            low_threshold: 10,
+            text_pct: 100,
+            dock_left: true,
+            strip_visible: true,
+            show_all_monitors: true,
+            style: StripStyle::Chips,
+            group_order: Vec::new(),
+            any_enabled: true,
+            any_content: true,
+            in_grace: false,
+        };
         let moved = local_content(&content, Some(ProviderId::Codex), &[ProviderId::Codex]);
         assert_eq!(moved.rows.len(), 2);
-        assert!(moved.rows.iter().all(|row| row.provider == ProviderId::Codex));
+        assert!(
+            moved
+                .rows
+                .iter()
+                .all(|row| row.provider == ProviderId::Codex)
+        );
         let shared = local_content(&content, None, &[ProviderId::Codex]);
         assert_eq!(shared.rows.len(), 1);
         assert_eq!(shared.rows[0].provider, ProviderId::Mimo);
@@ -2278,25 +3218,46 @@ mod policy_tests {
     #[test]
     fn hidden_preference_never_shows_strip() {
         // 用户隐藏的条，嵌入/heal/重建都不得翻出来（blue 同款纪律）。
-        assert_eq!(strip_visibility(false, true, true, true), StripVisibility::Hidden);
-        assert_eq!(strip_visibility(false, true, false, false), StripVisibility::Hidden);
+        assert_eq!(
+            strip_visibility(false, true, true, true),
+            StripVisibility::Hidden
+        );
+        assert_eq!(
+            strip_visibility(false, true, false, false),
+            StripVisibility::Hidden
+        );
     }
 
     #[test]
     fn no_enabled_providers_hides_strip_but_tray_stays() {
-        assert_eq!(strip_visibility(true, false, false, true), StripVisibility::Hidden);
+        assert_eq!(
+            strip_visibility(true, false, false, true),
+            StripVisibility::Hidden
+        );
         // 有内容也一样：没有启用项就没有内容来源
-        assert_eq!(strip_visibility(true, false, true, true), StripVisibility::Hidden);
+        assert_eq!(
+            strip_visibility(true, false, true, true),
+            StripVisibility::Hidden
+        );
     }
 
     #[test]
     fn content_shows_and_grace_covers_first_start() {
         // 正常：有数据 / 有错误 → 显示
-        assert_eq!(strip_visibility(true, true, true, false), StripVisibility::Shown);
+        assert_eq!(
+            strip_visibility(true, true, true, false),
+            StripVisibility::Shown
+        );
         // 首启 60s 宽限内：无内容也显示（画"获取中…"）
-        assert_eq!(strip_visibility(true, true, false, true), StripVisibility::Shown);
+        assert_eq!(
+            strip_visibility(true, true, false, true),
+            StripVisibility::Shown
+        );
         // 超过宽限期仍全空（poll 一轮都没回来）→ 隐藏、保留托盘
-        assert_eq!(strip_visibility(true, true, false, false), StripVisibility::Hidden);
+        assert_eq!(
+            strip_visibility(true, true, false, false),
+            StripVisibility::Hidden
+        );
     }
 
     /// WM_DESTROY 决策（多屏版）：非主动销毁一律调度重建；主动退出绝不重建。

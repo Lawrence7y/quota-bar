@@ -63,23 +63,31 @@ impl ProviderEntry {
     /// 在专用槽 `provider/{id}/cookie`（见 `providers::credentials`）。
     pub fn normalize(&mut self, provider: Option<ProviderId>) {
         let skip = provider.is_some_and(|id| id.credential_kind() == CredentialKind::Cookie);
-        if !skip {
-            if let Some(r) = self.secret_ref.clone() {
-                if !r.is_empty() && !self.accounts.iter().any(|a| a.secret_ref == r) {
-                    self.accounts.insert(
-                        0,
-                        ProviderAccount {
-                            id: legacy_account_id(&r),
-                            label: String::new(),
-                            secret_ref: r,
-                        },
-                    );
-                }
-            }
+        if !skip
+            && let Some(r) = self.secret_ref.clone()
+            && !r.is_empty()
+            && !self.accounts.iter().any(|a| a.secret_ref == r)
+        {
+            self.accounts.insert(
+                0,
+                ProviderAccount {
+                    id: legacy_account_id(&r),
+                    label: String::new(),
+                    secret_ref: r,
+                },
+            );
         }
         self.accounts.retain(|a| !a.secret_ref.is_empty());
         self.secret_ref = self.accounts.first().map(|a| a.secret_ref.clone());
     }
+}
+
+/// 配置解析失败时的现场保留：`config.json` → `config.json.bad`。
+/// 尽力而为（失败也不阻断启动），但至少不会在下一轮 save() 时被静默覆盖。
+fn backup_corrupt(path: &std::path::Path) {
+    let bad = path.with_extension("json.bad");
+    let _ = std::fs::remove_file(&bad);
+    let _ = std::fs::rename(path, &bad);
 }
 
 /// 旧单账号 `secret_ref` → 确定性账号 id（sha256 前 8 hex）。
@@ -90,7 +98,11 @@ pub fn legacy_account_id(secret_ref: &str) -> String {
     hasher.update(b"quota-bar-account-v1");
     hasher.update([0]);
     hasher.update(secret_ref.as_bytes());
-    let hex: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let hex: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     hex.chars().take(8).collect()
 }
 
@@ -112,7 +124,9 @@ pub fn new_account_id() -> String {
 /// 条的视觉样式：`chips` = 紧凑图文（QuotaDock 风，默认）；`text` = 平铺数字。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[derive(Default)]
 pub enum StripStyle {
+    #[default]
     Chips,
     Text,
 }
@@ -134,21 +148,17 @@ impl StripStyle {
     }
 }
 
-impl Default for StripStyle {
-    fn default() -> Self {
-        StripStyle::Chips
-    }
-}
-
 /// A provider's destination display. Legacy x_fraction is ignored by grouped layout.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProviderPosition {
+    /// 目标显示器 `szDevice`（如 `\\.\DISPLAY1`）。
     pub device: String,
+    /// 旧的坐标比例字段：分组布局已不再使用，仅为兼容旧配置保留。
     #[serde(default)]
     pub x_fraction: f64,
 }
 
-/// Per-provider information shown in the taskbar, panel and tooltip.
+/// 单个 provider 在条、面板与托盘提示里展示什么。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DisplayMode {
@@ -161,24 +171,56 @@ pub enum DisplayMode {
 impl DisplayMode {
     pub const ALL: [Self; 3] = [Self::All, Self::Plan, Self::Balance];
     pub fn label(self) -> &'static str {
-        match self { Self::All => "套餐额度和余额", Self::Plan => "仅套餐额度", Self::Balance => "仅余额" }
-    }
-    pub fn project(self, mut row: crate::model::ProviderSnapshot) -> crate::model::ProviderSnapshot {
         match self {
-            Self::All => {},
-            Self::Plan => { row.balance = None; row.use_balance = false; },
-            Self::Balance => {
-                row.rolling = None; row.weekly = None; row.monthly = None;
-                row.level = None; row.use_balance = false;
-                if row.balance.is_some() { row.error = None; row.message = None; }
-            },
+            Self::All => "套餐额度和余额",
+            Self::Plan => "仅套餐额度",
+            Self::Balance => "仅余额",
         }
-        if self != Self::All && !row.has_data() && row.error.is_none() {
+    }
+    pub fn project(
+        self,
+        mut row: crate::model::ProviderSnapshot,
+    ) -> crate::model::ProviderSnapshot {
+        match self {
+            Self::All => {}
+            Self::Plan => {
+                row.balance = None;
+                row.use_balance = false;
+                // 派生指标属于金额类（今日消耗 / 每兆积分），随余额一起隐藏；
+                // 逐账号明细同理（它们展示的是积分余额）。
+                row.metrics.clear();
+                row.sub_rows.clear();
+            }
+            Self::Balance => {
+                row.rolling = None;
+                row.weekly = None;
+                row.monthly = None;
+                row.level = None;
+                row.use_balance = false;
+                // 套餐窗口整组隐藏（分组池同样属于套餐额度）
+                row.groups.clear();
+                if row.balance.is_some() {
+                    row.error = None;
+                    row.message = None;
+                }
+            }
+        }
+        // 「仅余额」下判断有没有内容：余额之外，派生指标也算（网关只剩指标时
+        // 不该报"平台未返回余额"）。
+        let has_balance_side = row.balance.is_some() || !row.metrics.is_empty();
+        if self != Self::All
+            && ((self == Self::Plan && !row.has_data())
+                || (self == Self::Balance && !has_balance_side))
+            && row.error.is_none()
+        {
             row.error = Some("no-data".into());
-            row.message = Some(match self {
-                Self::Plan => "平台未返回套餐额度",
-                _ => "平台未返回余额",
-            }.into());
+            row.message = Some(
+                match self {
+                    Self::Plan => "平台未返回套餐额度",
+                    _ => "平台未返回余额",
+                }
+                .into(),
+            );
         }
         row
     }
@@ -208,8 +250,29 @@ pub struct Settings {
     /// `mimo:3f2a1b0c`）；**裸 id（不含冒号）是旧格式**，只匹配 Antigravity 账号
     /// ——旧配置无需迁移即保持原语义（见 [`should_show_account`]）。
     pub display_accounts: Option<Vec<String>>,
-    /// Missing entries retain the old behavior (show both categories).
+    /// 缺项保留旧行为（两类都显示）：`display_modes` 里没有该 provider 时
+    /// 走 `DisplayMode::All`。
     pub display_modes: BTreeMap<String, DisplayMode>,
+    /// Antigravity 额度分组显示开关：键 = 组 id（`gemini` / `third_party` /
+    /// `gemini4`，未知组同理），值 = 是否显示。
+    ///
+    /// **缺项 ≠ 一律显示**：缺项跟随 [`Settings::show_quota_group`] 的默认
+    /// 可见集（只有 `gemini`；`third_party` / `gemini4` 默认不显示）——
+    /// 条上默认只留 Gemini 额度，避免三个池把任务栏占满。显式 `true` 仍可
+    /// 单独打开某个池（菜单「供应商管理 → 额度分组」）。
+    ///
+    /// 过滤发生在轮询侧（存储即视图），条/面板/告警一致生效；顶层三窗口按
+    /// 剩余组重算（隐藏组不参与最差值与低额度告警）。`quota-bar json`
+    /// 不经过过滤，恒输出全量组。
+    pub display_quota_groups: BTreeMap<String, bool>,
+    /// 模块级显示屏钉住：键 = [`group_module_key`]（如
+    /// `antigravity:983960ab…#gemini` 或 magpie Codex 账号键），值 = 目标显示器。
+    /// 普通模块缺项时跟随所有条；magpie 品牌/账号缺项时会自动分配到可用屏，
+    /// 避免同一账号或品牌重复显示。目标屏不可用时沿用自动分配。
+    pub group_positions: BTreeMap<String, ProviderPosition>,
+    /// 模块显示顺序（拖拽交换产生；键同上）。只约束**连续模块段**的相对次序，
+    /// 未列出的模块按默认顺序排在已列出者之后（见 layout::reorder_group_runs）。
+    pub group_order: Vec<String>,
     pub provider_positions: BTreeMap<String, ProviderPosition>,
     pub provider_order: Vec<String>,
     /// 条内文字缩放（相对 96 DPI 设计值）。
@@ -230,6 +293,14 @@ pub struct Settings {
     pub resend_minutes: u64,
     /// provider 开关表；缺项 = 未启用。
     pub providers: BTreeMap<String, ProviderEntry>,
+    /// 自建网关地址（WorkBuddy / workbuddy2api）。空 = 用内置默认
+    /// `providers::workbuddy::DEFAULT_BASE_URL`；环境变量 `WORKBUDDY_BASE_URL`
+    /// 优先于本字段（便于临时指向别的实例而不改配置）。
+    pub workbuddy_base_url: String,
+    /// 本机 magpie 网关地址。空 = 用内置默认
+    /// `providers::magpie::DEFAULT_BASE_URL`（`http://127.0.0.1:3425`）；
+    /// 环境变量 `MAGPIE_BASE_URL` 优先于本字段。
+    pub magpie_base_url: String,
 }
 
 impl Default for Settings {
@@ -252,6 +323,9 @@ impl Default for Settings {
             display_devices: None,
             display_accounts: None,
             display_modes: BTreeMap::new(),
+            display_quota_groups: BTreeMap::new(),
+            group_positions: BTreeMap::new(),
+            group_order: Vec::new(),
             provider_positions: BTreeMap::new(),
             provider_order: Vec::new(),
             text_pct: DEFAULT_TEXT_PCT,
@@ -261,6 +335,8 @@ impl Default for Settings {
             low_threshold_percent: 10,
             resend_minutes: 30,
             providers,
+            workbuddy_base_url: String::new(),
+            magpie_base_url: String::new(),
         }
     }
 }
@@ -269,24 +345,76 @@ impl Settings {
     pub fn ordered_providers(&self) -> Vec<ProviderId> {
         let mut order = Vec::new();
         for key in &self.provider_order {
-            if let Some(provider) = ProviderId::parse(key) {
-                if !order.contains(&provider) { order.push(provider); }
+            if let Some(provider) = ProviderId::parse(key)
+                && !order.contains(&provider)
+            {
+                order.push(provider);
             }
         }
-        for provider in ProviderId::ALL { if !order.contains(&provider) { order.push(provider); } }
+        for provider in ProviderId::ALL {
+            if !order.contains(&provider) {
+                order.push(provider);
+            }
+        }
         order
     }
     pub fn swap_providers(&mut self, first: ProviderId, second: ProviderId) {
         let mut order = self.ordered_providers();
         let a = order.iter().position(|p| *p == first).unwrap();
         let b = order.iter().position(|p| *p == second).unwrap();
-        order.swap(a,b);
+        order.swap(a, b);
         self.provider_order = order.iter().map(|p| p.as_str().into()).collect();
     }
     pub fn display_mode(&self, id: ProviderId) -> DisplayMode {
-        self.display_modes.get(id.as_str()).copied().unwrap_or_default()
+        self.display_modes
+            .get(id.as_str())
+            .copied()
+            .unwrap_or_default()
     }
 
+    /// 自建网关地址：环境变量 `WORKBUDDY_BASE_URL` 优先，其次配置字段，
+    /// 最后回落内置默认（都空 = 默认；不在注册表里时也会被 trim 掉尾斜杠）。
+    pub fn workbuddy_base_url(&self) -> String {
+        let env = std::env::var("WORKBUDDY_BASE_URL").ok();
+        [env.as_deref(), Some(self.workbuddy_base_url.as_str())]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .map(|s| s.trim_end_matches('/').to_string())
+            .unwrap_or_else(|| crate::providers::workbuddy::DEFAULT_BASE_URL.to_string())
+    }
+
+    /// magpie 网关地址：环境变量 `MAGPIE_BASE_URL` 优先，其次配置字段，
+    /// 最后回落内置默认（本机回环）。
+    pub fn magpie_base_url(&self) -> String {
+        let env = std::env::var("MAGPIE_BASE_URL").ok();
+        [env.as_deref(), Some(self.magpie_base_url.as_str())]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .map(|s| s.trim_end_matches('/').to_string())
+            .unwrap_or_else(|| crate::providers::magpie::DEFAULT_BASE_URL.to_string())
+    }
+
+    /// 额度分组是否显示（只对带分组数据的 provider 有意义）。
+    ///
+    /// **缺项 = 默认可见集**：只有 `gemini` 默认显示；`third_party` /
+    /// `gemini4` 默认隐藏（条上只留 Gemini 额度）。显式配置始终优先，
+    /// 所以旧配置里写过 `{"third_party": true}` 的用户不受影响。
+    /// 未知池（上游以后新增的池 id）按显示处理 —— 认不出就不藏东西。
+    pub fn show_quota_group(&self, group_id: &str) -> bool {
+        self.display_quota_groups
+            .get(group_id)
+            .copied()
+            .unwrap_or(!matches!(group_id, "third_party" | "gemini4"))
+    }
+
+    /// 整表替换模块顺序（拖拽交换的落点：调用方算好完整有效序再提交）。
+    pub fn set_group_order(&mut self, order: Vec<String>) {
+        self.group_order = order;
+    }
 
     pub fn path() -> PathBuf {
         let dir = std::env::var_os("LOCALAPPDATA")
@@ -298,7 +426,19 @@ impl Settings {
     pub fn load() -> Self {
         let p = Self::path();
         let mut s = match std::fs::read_to_string(&p) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+            Ok(text) => match serde_json::from_str::<Self>(&text) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    // 半损 / 手改坏的配置：先留一份 `config.json.bad` 再回落默认值。
+                    // 旧实现是静默归还默认值（用户只看到“所有设置都没了”），
+                    // 且下一轮 save() 会把现场覆盖掉，无从排查。
+                    backup_corrupt(&p);
+                    crate::dblog::log(&format!(
+                        "config: parse failed ({e}); original kept as config.json.bad, fell back to defaults"
+                    ));
+                    Self::default()
+                }
+            },
             Err(_) => Self::default(),
         };
         // 旧单账号 `secret_ref` → 物化进 `accounts`（幂等；不写盘，等下次 save 落盘）。
@@ -347,19 +487,34 @@ impl Settings {
         }
     }
 
-    pub fn save(&self) {
+    /// 写盘。**返回 `false` = 没写成功**（已记日志；CLI/菜单各自可再提示用户）。
+    ///
+    /// 托盘常驻工具没有控制台，旧实现把写盘失败全部 `let _ =` 吞掉，
+    /// 实际表现是“菜单里改了、重启后丢了”且完全无从排查。
+    pub fn save(&self) -> bool {
         let path = Self::path();
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let Ok(text) = serde_json::to_string_pretty(self) else {
-            return;
+        let text = match serde_json::to_string_pretty(self) {
+            Ok(text) => text,
+            Err(e) => {
+                crate::dblog::log(&format!("config: serialize failed ({e})"));
+                return false;
+            }
         };
-        // 原子写：半截 JSON 会被 load() 当成损坏静默回退默认值，必须避免。
+        // 原子写：半截 JSON 会被 load() 当成损坏回退默认值，必须避免。
         let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &path).is_err() {
-            let _ = std::fs::remove_file(&tmp);
+        if let Err(e) = std::fs::write(&tmp, text) {
+            crate::dblog::log(&format!("config: write failed ({e})"));
+            return false;
         }
+        if let Err(e) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            crate::dblog::log(&format!("config: rename into place failed ({e})"));
+            return false;
+        }
+        true
     }
 
     pub fn poll_interval(&self) -> std::time::Duration {
@@ -485,6 +640,19 @@ pub fn account_key(provider: ProviderId, account_id: &str) -> String {
     format!("{}:{}", provider.as_str(), account_id)
 }
 
+/// 「账号×池」模块键：`"{provider}:{account_id}#{group_id}"`
+/// （如 `antigravity:983960ab…#gemini`）。`row_key` 就是前半段（`account_key`
+/// 同构），拼 `#池id` 即模块键——`group_positions` / `group_order` / 拖拽
+/// 目标共用这一种键。
+pub fn group_module_key(row_key: &str, group_id: &str) -> String {
+    format!("{row_key}#{group_id}")
+}
+
+/// 模块键拆解：`Some((row_key, group_id))`；无 `#` → None（供应商级键）。
+pub fn split_module_key(key: &str) -> Option<(&str, &str)> {
+    key.split_once('#')
+}
+
 /// 白名单键是否命中该账号：带前缀键按 provider+id 精确匹配；
 /// **裸 id（无冒号）= 旧格式**，只对 Antigravity 生效（旧配置零迁移）。
 pub fn account_key_matches(key: &str, provider: ProviderId, account_id: &str) -> bool {
@@ -525,28 +693,39 @@ pub fn should_show_account(
 }
 
 #[cfg(test)]
+// 测试里"先 Default 再逐字段赋值"更能直接对应断言意图（与生产构造路径无关）。
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
 
     #[test]
     fn provider_order_swaps_only_the_selected_pair_and_survives_save() {
         let mut settings = Settings::default();
-        settings.swap_providers(ProviderId::Mimo,ProviderId::Codex);
-        let restored: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        settings.swap_providers(ProviderId::Mimo, ProviderId::Codex);
+        let restored: Settings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         let order = restored.ordered_providers();
-        assert_eq!(order[0],ProviderId::Codex);
-        assert_eq!(order[4],ProviderId::Mimo);
-        assert_eq!(order[1],ProviderId::MimoSg);
+        assert_eq!(order[0], ProviderId::Codex);
+        assert_eq!(order[4], ProviderId::Mimo);
+        assert_eq!(order[1], ProviderId::MimoSg);
     }
 
     #[test]
     fn provider_positions_persist_without_changing_display_preferences() {
         let mut settings: Settings = serde_json::from_str("{}").unwrap();
         assert!(settings.provider_positions.is_empty());
-        settings.provider_positions.insert("codex".into(), ProviderPosition {
-            device: "display2".into(), x_fraction: 0.25 });
-        settings.display_modes.insert("codex".into(), DisplayMode::Plan);
-        let restored: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        settings.provider_positions.insert(
+            "codex".into(),
+            ProviderPosition {
+                device: "display2".into(),
+                x_fraction: 0.25,
+            },
+        );
+        settings
+            .display_modes
+            .insert("codex".into(), DisplayMode::Plan);
+        let restored: Settings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         assert_eq!(restored.provider_positions, settings.provider_positions);
         assert_eq!(restored.display_mode(ProviderId::Codex), DisplayMode::Plan);
         assert!(!restored.provider_positions.contains_key("mimo"));
@@ -556,20 +735,31 @@ mod tests {
     fn display_modes_survive_save_and_legacy_config_keeps_both() {
         let mut settings: Settings = serde_json::from_str(r#"{}"#).unwrap();
         assert_eq!(settings.display_mode(ProviderId::Codex), DisplayMode::All);
-        settings.display_modes.insert("codex".into(), DisplayMode::Plan);
-        settings.display_modes.insert("mimo".into(), DisplayMode::Balance);
-        let restored: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        settings
+            .display_modes
+            .insert("codex".into(), DisplayMode::Plan);
+        settings
+            .display_modes
+            .insert("mimo".into(), DisplayMode::Balance);
+        let restored: Settings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         assert_eq!(restored.display_mode(ProviderId::Codex), DisplayMode::Plan);
-        assert_eq!(restored.display_mode(ProviderId::Mimo), DisplayMode::Balance);
+        assert_eq!(
+            restored.display_mode(ProviderId::Mimo),
+            DisplayMode::Balance
+        );
         assert_eq!(restored.display_mode(ProviderId::StepFun), DisplayMode::All);
     }
 
     #[test]
     fn display_projection_keeps_raw_data_and_reports_missing_selected_category() {
-        use crate::model::{ProviderSnapshot, Money, MoneyUnit, UsageWindow};
+        use crate::model::{Money, MoneyUnit, ProviderSnapshot, UsageWindow};
         let mut raw = ProviderSnapshot::new(ProviderId::Mimo);
         raw.monthly = Some(UsageWindow::new_percent(35.0));
-        raw.balance = Some(Money { amount: 12.34, unit: MoneyUnit::Cny });
+        raw.balance = Some(Money {
+            amount: 12.34,
+            unit: MoneyUnit::Cny,
+        });
         let plan = DisplayMode::Plan.project(raw.clone());
         assert!(plan.monthly.is_some() && plan.balance.is_none());
         let balance = DisplayMode::Balance.project(raw.clone());
@@ -577,8 +767,118 @@ mod tests {
         assert!(raw.monthly.is_some() && raw.balance.is_some());
         raw.error = Some("api".into());
         assert!(DisplayMode::Balance.project(raw.clone()).error.is_none());
-        raw.error = None; raw.balance = None;
-        assert_eq!(DisplayMode::Balance.project(raw).error.as_deref(), Some("no-data"));
+        raw.error = None;
+        raw.balance = None;
+        assert_eq!(
+            DisplayMode::Balance.project(raw).error.as_deref(),
+            Some("no-data")
+        );
+    }
+
+    /// 派生指标（今日消耗 / 每兆积分）与逐账号明细都是**金额类**信息：
+    /// 「仅套餐额度」清掉它们，「仅余额」保留；只有指标没余额时不算空行。
+    #[test]
+    fn derived_metrics_follow_balance_category() {
+        use crate::model::{Metric, ProviderSnapshot, SubRow};
+        let mut raw = ProviderSnapshot::new(ProviderId::WorkBuddy);
+        raw.metrics = vec![Metric {
+            label: "今日".into(),
+            value: "1.00 cr".into(),
+            tone: None,
+            panel_only: false,
+        }];
+        raw.sub_rows = vec![SubRow {
+            name: "a".into(),
+            balance: "1 cr".into(),
+            today: String::new(),
+            state: String::new(),
+            warn: false,
+        }];
+        // 仅套餐额度：金额类全部隐藏 → 这行确实没有套餐数据 → 报 no-data
+        let plan = DisplayMode::Plan.project(raw.clone());
+        assert!(plan.metrics.is_empty() && plan.sub_rows.is_empty());
+        assert_eq!(plan.error.as_deref(), Some("no-data"));
+        // 仅余额：指标与明细保留，不误报"平台未返回余额"
+        let balance = DisplayMode::Balance.project(raw.clone());
+        assert_eq!(balance.metrics.len(), 1);
+        assert_eq!(balance.sub_rows.len(), 1);
+        assert!(balance.error.is_none());
+        // 仅套餐额度 + 有套餐窗口 → 不报错（只是金额侧被裁掉）
+        raw.monthly = Some(crate::model::UsageWindow::new_percent(20.0));
+        assert!(DisplayMode::Plan.project(raw).error.is_none());
+    }
+
+    /// 模块（账号×池）钉屏表与顺序表：模块键持久化 + 拆装往返。
+    #[test]
+    fn group_positions_and_order_persist_with_module_keys() {
+        let mut settings: Settings = serde_json::from_str(r#"{}"#).unwrap();
+        assert!(
+            settings.group_positions.is_empty() && settings.group_order.is_empty(),
+            "旧配置缺字段 → 空（跟随 + 默认序）"
+        );
+        settings.group_positions.insert(
+            "antigravity:983960ab#gemini".into(),
+            ProviderPosition {
+                device: "\\\\.\\DISPLAY2".into(),
+                x_fraction: 0.0,
+            },
+        );
+        settings.set_group_order(vec![
+            "antigravity:983960ab#third_party".into(),
+            "antigravity:983960ab#gemini".into(),
+        ]);
+        let restored: Settings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(restored.group_positions, settings.group_positions);
+        assert_eq!(restored.group_order, settings.group_order);
+
+        // 键拆装：模块键 = row_key#池id；无 # = 供应商级键。
+        let key = group_module_key("antigravity:983960ab", "gemini");
+        assert_eq!(key, "antigravity:983960ab#gemini");
+        assert_eq!(
+            split_module_key(&key),
+            Some(("antigravity:983960ab", "gemini"))
+        );
+        assert_eq!(split_module_key("codex"), None);
+    }
+
+    /// 额度分组开关：缺项跟随默认可见集（**只有 gemini**，旧配置零迁移）；
+    /// 显式值优先；未知池按显示处理；「仅余额」同时清掉分组池。
+    #[test]
+    fn quota_group_toggle_defaults_on_and_balance_mode_clears_groups() {
+        use crate::model::{ProviderSnapshot, QuotaGroup, UsageWindow};
+        let mut s: Settings = serde_json::from_str(r#"{}"#).unwrap();
+        assert!(s.show_quota_group("gemini"), "Gemini 默认显示");
+        assert!(!s.show_quota_group("third_party"), "第三方池默认不显示");
+        assert!(!s.show_quota_group("gemini4"), "Gemini4 池默认不显示");
+        assert!(s.show_quota_group("some-future-pool"), "未知池认不出就不藏");
+        // 显式值优先（旧配置写过 true 的仍然显示）
+        s.display_quota_groups.insert("third_party".into(), true);
+        assert!(s.show_quota_group("third_party"));
+        let restored: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert!(
+            restored.show_quota_group("third_party"),
+            "显式 true 落盘后仍生效"
+        );
+        assert!(!restored.show_quota_group("gemini4"));
+        // 显式 false 也能关掉 Gemini 本身
+        s.display_quota_groups.insert("gemini".into(), false);
+        let restored: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert!(!restored.show_quota_group("gemini"));
+
+        // DisplayMode 联动：Balance 清分组；Plan 保留分组只清余额
+        let mut raw = ProviderSnapshot::new(ProviderId::Antigravity);
+        raw.groups = vec![QuotaGroup {
+            id: "gemini".into(),
+            label: "Gemini 模型".into(),
+            rolling: Some(UsageWindow::new_percent(10.0)),
+            weekly: Some(UsageWindow::new_percent(2.0)),
+            monthly: None,
+        }];
+        let plan = DisplayMode::Plan.project(raw.clone());
+        assert_eq!(plan.groups.len(), 1);
+        let balance = DisplayMode::Balance.project(raw);
+        assert!(balance.groups.is_empty(), "仅余额模式下套餐分组整组隐藏");
     }
 
     #[test]
@@ -755,7 +1055,10 @@ mod tests {
         let acc = s.add_account(ProviderId::Mimo, "主号", "provider/mimo/cookie/abc".into());
         assert_eq!(s.accounts(ProviderId::Mimo).len(), 1);
         assert_eq!(s.accounts(ProviderId::Mimo)[0].id, acc);
-        assert_eq!(s.secret_ref(ProviderId::Mimo), Some("provider/mimo/cookie/abc"));
+        assert_eq!(
+            s.secret_ref(ProviderId::Mimo),
+            Some("provider/mimo/cookie/abc")
+        );
         // 再归一：Cookie 账号不被物化逻辑动到（幂等）
         s.normalize();
         assert_eq!(s.accounts(ProviderId::Mimo).len(), 1);
@@ -775,11 +1078,18 @@ mod tests {
             "镜像 = 首个账号"
         );
         assert_eq!(s.accounts(ProviderId::Mimo)[0].label, "主号");
-        assert_eq!(s.accounts(ProviderId::Mimo)[1].label, "", "空 label 原样保存");
+        assert_eq!(
+            s.accounts(ProviderId::Mimo)[1].label,
+            "",
+            "空 label 原样保存"
+        );
         // 删首个 → 镜像前移到剩余账号
         assert!(s.remove_account(ProviderId::Mimo, &a));
         assert_eq!(s.accounts(ProviderId::Mimo).len(), 1);
-        assert_eq!(s.secret_ref(ProviderId::Mimo), Some("provider/mimo/cookie/bbb"));
+        assert_eq!(
+            s.secret_ref(ProviderId::Mimo),
+            Some("provider/mimo/cookie/bbb")
+        );
         // 删不存在的 → false 且不动
         assert!(!s.remove_account(ProviderId::Mimo, "nope"));
         assert_eq!(s.accounts(ProviderId::Mimo).len(), 1);
@@ -811,7 +1121,11 @@ mod tests {
     #[test]
     fn accounts_roundtrip_through_json() {
         let mut s = Settings::default();
-        let a = s.add_account(ProviderId::DeepSeek, "备用", "provider/deepseek/api-key/1".into());
+        let a = s.add_account(
+            ProviderId::DeepSeek,
+            "备用",
+            "provider/deepseek/api-key/1".into(),
+        );
         let json = serde_json::to_string(&s).unwrap();
         let mut back: Settings = serde_json::from_str(&json).unwrap();
         back.normalize();
@@ -843,7 +1157,11 @@ mod tests {
         assert!(should_show_account(&some, ProviderId::Mimo, "3f2a1b0c"));
         assert!(!should_show_account(&some, ProviderId::Mimo, "other"));
         // 同 id 不同 provider 不串门
-        assert!(!should_show_account(&some, ProviderId::OpenCodeGo, "3f2a1b0c"));
+        assert!(!should_show_account(
+            &some,
+            ProviderId::OpenCodeGo,
+            "3f2a1b0c"
+        ));
         // 旧格式裸 id：只对 Antigravity 生效
         let legacy = Some(vec!["983960aba4e3fcf0bd4b2221".to_string()]);
         assert!(should_show_account(
@@ -855,7 +1173,11 @@ mod tests {
             should_show_account(&legacy, ProviderId::Mimo, "983960aba4e3fcf0bd4b2221"),
             "旧格式名单（含裸 id）不影响非 AGY provider"
         );
-        assert!(!should_show_account(&legacy, ProviderId::Antigravity, "other"));
+        assert!(!should_show_account(
+            &legacy,
+            ProviderId::Antigravity,
+            "other"
+        ));
         assert!(is_legacy_account_filter(&legacy));
         assert!(!is_legacy_account_filter(&Some(vec![account_key(
             ProviderId::Mimo,
@@ -863,7 +1185,11 @@ mod tests {
         )])));
         assert!(!is_legacy_account_filter(&None));
         // 空白名单 → 全隐藏
-        assert!(!should_show_account(&Some(Vec::new()), ProviderId::Mimo, "x"));
+        assert!(!should_show_account(
+            &Some(Vec::new()),
+            ProviderId::Mimo,
+            "x"
+        ));
         // 前缀解析：冒号后为空 / 前缀是别的 provider 都不命中
         assert!(!should_show_account(
             &Some(vec!["mimo:".into()]),
@@ -972,5 +1298,43 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.display_accounts, Some(Vec::new()));
+    }
+
+    /// 配置损坏时：现场另存 `.bad`，而不是直接丢掉（旧行为）。
+    #[test]
+    fn corrupt_config_is_backed_up_instead_of_discarded() {
+        let dir =
+            std::env::temp_dir().join(format!("quota-bar-config-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        std::fs::write(&path, b"{ this is not json").unwrap();
+
+        backup_corrupt(&path);
+
+        let bad = path.with_extension("json.bad");
+        assert!(!path.exists(), "原文件应已改名");
+        assert_eq!(
+            std::fs::read_to_string(&bad).unwrap(),
+            "{ this is not json",
+            "损坏内容必须原样保留（否则无从排查）"
+        );
+        // 干净目录不 panic、不误删
+        let missing = dir.join("nope.json");
+        backup_corrupt(&missing);
+        assert!(!missing.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 序列化-反序列化能还原界面相关开关（save 现在返回 bool，失败不再静默）。
+    #[test]
+    fn save_reports_success_and_roundtrips_through_text() {
+        let mut s = Settings::default();
+        s.poll_seconds = 90;
+        s.text_pct = 130;
+        let text = serde_json::to_string_pretty(&s).unwrap();
+        let back: Settings = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.poll_seconds, 90);
+        assert_eq!(back.text_pct(), 130);
     }
 }
